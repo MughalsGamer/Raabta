@@ -1,0 +1,30 @@
+{
+  "project_info": {
+    "project_number": "948888375768",
+    "firebase_url": "https://raabta-web-default-rtdb.firebaseio.com",
+    "project_id": "raabta-web",
+    "storage_bucket": "raabta-web.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:948888375768:android:22f458750448596793a2ad",
+        "android_client_info": {
+          "package_name": "com.example.raabta"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyA40iEq3H0Vmks1cOz7qbylo4GNT93eOl4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

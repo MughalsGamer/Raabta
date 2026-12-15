@@ -1,0 +1,132 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "invites": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('admin').val() === true",
+      "$code": {
+        ".write": "auth != null && !data.exists() && root.child('members').child(auth.uid).child('admin').val() === true && newData.child('createdBy').val() === auth.uid",
+        "createdBy": { ".validate": "newData.isString()" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "usedBy": {
+          ".write": "auth != null && data.parent().exists() && !data.exists() && newData.val() === auth.uid",
+          ".validate": "newData.isString()"
+        },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "members": {
+      ".read": "auth != null && root.child('members').child(auth.uid).exists()",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && newData.exists() && (data.exists() || newData.parent().parent().child('invites').child(newData.child('invite').val() + '').child('usedBy').val() === auth.uid || (!root.child('members').exists() && newData.child('invite').val() === 'FOUNDER' && newData.child('admin').val() === true))",
+        ".validate": "newData.hasChildren(['name', 'invite'])",
+        "name": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 40" },
+        "invite": { ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())" },
+        "signPub": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "joinedAt": { ".validate": "newData.isNumber()" },
+        "phone": { ".validate": "newData.isString() && newData.parent().parent().parent().child('phones').child(newData.val()).val() === $uid" },
+        "about": { ".validate": "newData.isString() && newData.val().length <= 139" },
+        "photoHash": { ".validate": "newData.isString() && newData.val().length <= 64" },
+        "admin": { ".validate": "newData.val() === true && (data.val() === true || (!root.child('members').exists() && newData.parent().child('invite').val() === 'FOUNDER'))" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "phones": {
+      ".read": "auth != null && root.child('members').child(auth.uid).exists()",
+      "$phone": {
+        ".write": "auth != null && ((!data.exists() && newData.val() === auth.uid) || (data.val() === auth.uid && !newData.exists()))",
+        ".validate": "newData.isString() && $phone.matches(/^\\+[1-9][0-9]{7,14}$/)"
+      }
+    },
+
+    "logins": {
+      "$key": {
+        ".read": true,
+        ".write": "auth != null && newData.child('uid').val() === auth.uid && (!data.exists() || data.child('uid').val() === auth.uid || data.child('moved').val() === true)",
+        ".validate": "$key.matches(/^[0-9a-f]{64}$/) && newData.hasChild('uid') && (newData.child('moved').val() === true || newData.child('email').isString())",
+        "uid": { ".validate": "newData.isString()" },
+        "email": { ".validate": "newData.isString() && newData.val().length <= 120" },
+        "moved": { ".validate": "newData.val() === true" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "status": {
+      ".read": "auth != null && root.child('members').child(auth.uid).exists()",
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.hasChildren(['state', 'lastChanged'])",
+        "state": { ".validate": "newData.val() === 'online' || newData.val() === 'offline'" },
+        "lastChanged": { ".validate": "newData.isNumber()" },
+        "reachable": { ".validate": "newData.isBoolean()" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "signals": {
+      "$to": {
+        ".read": "auth != null && auth.uid === $to",
+        "$id": {
+          ".write": "auth != null && ((!data.exists() && newData.child('from').val() === auth.uid && root.child('members').child(auth.uid).exists() && root.child('members').child($to).exists()) || (!newData.exists() && auth.uid === $to))",
+          ".validate": "newData.hasChildren(['from', 'type', 'body', 'ts', 'nonce', 'sig'])",
+          "from": { ".validate": "newData.isString()" },
+          "type": { ".validate": "newData.isString() && newData.val().length <= 32" },
+          "body": { ".validate": "newData.isString() && newData.val().length <= 65536" },
+          "ts": { ".validate": "newData.isNumber() && newData.val() <= now + 120000 && newData.val() >= now - 120000" },
+          "nonce": { ".validate": "newData.isString() && newData.val().length <= 64" },
+          "sig": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+
+    "wake": {
+      "$to": {
+        "$id": {
+          ".write": "auth != null && !data.exists() && newData.child('from').val() === auth.uid && root.child('members').child(auth.uid).exists() && root.child('members').child($to).exists()",
+          ".validate": "newData.hasChildren(['from', 'kind', 'ts'])",
+          "kind": { ".validate": "newData.val() === 'message' || newData.val() === 'call'" },
+          "ts": { ".validate": "newData.isNumber()" },
+          "from": { ".validate": "newData.isString()" },
+          "$other": { ".validate": false }
+        }
+      }
+    },
+
+    "tokens": {
+      "$uid": {
+        ".write": "auth != null && auth.uid === $uid",
+        ".validate": "newData.isString() && newData.val().length <= 4096"
+      }
+    },
+
+    "groups": {
+      "$gid": {
+        ".read": "auth != null && data.child('members').child(auth.uid).exists()",
+        ".write": "auth != null && root.child('members').child(auth.uid).exists() && ((!data.exists() && newData.child('createdBy').val() === auth.uid && newData.child('members').child(auth.uid).val() === true) || (data.exists() && data.child('members').child(auth.uid).exists()))",
+        ".validate": "!newData.exists() || newData.hasChildren(['name', 'createdBy', 'members'])",
+        "name": { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 50" },
+        "createdBy": { ".validate": "newData.isString() && (!data.exists() || data.val() === newData.val())" },
+        "createdAt": { ".validate": "newData.isNumber()" },
+        "members": {
+          "$member": { ".validate": "newData.val() === true && root.child('members').child($member).exists()" }
+        },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "userGroups": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        "$gid": {
+          ".write": "auth != null && ((auth.uid === $uid && !newData.exists()) || newData.parent().parent().parent().child('groups').child($gid).child('members').child(auth.uid).val() === true)",
+          ".validate": "newData.val() === true"
+        }
+      }
+    }
+  }
+}

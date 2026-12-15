@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- RAABTA splash background (dark mode) -->
+    <color name="raabta_splash_bg">#0F1A14</color>
+</resources>
