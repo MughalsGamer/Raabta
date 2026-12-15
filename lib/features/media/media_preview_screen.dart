@@ -22,7 +22,7 @@ class MediaPreviewScreen extends StatelessWidget {
         foregroundColor: Colors.white,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(media.fileName, style: const TextStyle(fontSize: 15), overflow: TextOverflow.ellipsis),
-          Text('${formatBytes(media.size)} · ${formatChatListTime(message.createdAt)} ${formatTime(message.createdAt)}',
+          Text('${formatBytes(media.size)} · ${formatStamp(message.createdAt)}',
               style: const TextStyle(fontSize: 12, color: Colors.white70)),
         ]),
         actions: [

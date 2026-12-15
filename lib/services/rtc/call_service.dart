@@ -22,7 +22,11 @@ class CallService extends ChangeNotifier {
     required this.presence,
     required this.allowRelay,
     required this.onCallLog,
+    this.isBlocked,
   });
+
+  /// Calls from blocked people are ignored (they just don't get an answer).
+  final Future<bool> Function(String peer)? isBlocked;
 
   final String me;
   final SignalingService signaling;
@@ -246,6 +250,7 @@ class CallService extends ChangeNotifier {
         case 'call-offer':
           final sdp = s.body['sdp'];
           if (sdp is! String) return;
+          if (await (isBlocked?.call(s.from) ?? Future.value(false))) return;
           if (busy) {
             await signaling.send(s.from, 'call-busy', {'callId': cid});
             return;

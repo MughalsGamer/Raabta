@@ -10,6 +10,7 @@ final List<Future<void> Function(DatabaseExecutor db)> migrations = [
   _v1,
   _v2,
   _v3,
+  _v4,
 ];
 
 int get schemaVersion => migrations.length;
@@ -139,6 +140,29 @@ Future<void> _v3(DatabaseExecutor db) async {
       phone TEXT PRIMARY KEY,
       name TEXT NOT NULL
     )''');
+}
+
+Future<void> _v4(DatabaseExecutor db) async {
+  // Per-chat settings (WhatsApp-style chat menu).
+  await db.execute('ALTER TABLE chats ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+  await db.execute('ALTER TABLE chats ADD COLUMN muted_until INTEGER NOT NULL DEFAULT 0'); // -1 = always
+  await db.execute('ALTER TABLE chats ADD COLUMN favourite INTEGER NOT NULL DEFAULT 0');
+  await db.execute('ALTER TABLE chats ADD COLUMN list_name TEXT');
+  await db.execute('ALTER TABLE chats ADD COLUMN theme TEXT'); // colour hex or image path
+  await db.execute('ALTER TABLE chats ADD COLUMN disappear_secs INTEGER NOT NULL DEFAULT 0');
+  await db.execute('ALTER TABLE chats ADD COLUMN tone_uri TEXT'); // custom notification tone
+  // Group photo (shared P2P like profile photos).
+  await db.execute('ALTER TABLE chats ADD COLUMN photo_hash TEXT');
+  await db.execute('ALTER TABLE chats ADD COLUMN photo_path TEXT');
+  await db.execute('ALTER TABLE chats ADD COLUMN photo_local_hash TEXT');
+  // Messages: star, reactions, events (call link / scheduled call).
+  await db.execute('ALTER TABLE messages ADD COLUMN starred INTEGER NOT NULL DEFAULT 0');
+  await db.execute('ALTER TABLE messages ADD COLUMN reactions TEXT'); // JSON {uid: emoji}
+  await db.execute('ALTER TABLE messages ADD COLUMN extra TEXT'); // JSON event data
+  await db.execute('ALTER TABLE users ADD COLUMN blocked INTEGER NOT NULL DEFAULT 0');
+  // Empty 1:1 chats were auto-created for every member before v4: hide them.
+  await db.execute(
+      "UPDATE chats SET hidden = 1 WHERE type = 'dm' AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.chat_id = chats.id)");
 }
 
 class AppDatabase {

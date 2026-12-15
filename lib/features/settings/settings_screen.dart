@@ -9,9 +9,11 @@ import '../../state/providers.dart';
 import '../../widgets/common.dart';
 import '../storage/storage_screen.dart';
 import '../../services/platform/native_bridge.dart';
+import '../chat/starred_screen.dart';
 import 'invites_screen.dart';
 import 'notifications_screen.dart';
 import 'profile_screen.dart';
+import 'reports_screen.dart';
 import '../../core/phone.dart';
 import 'safety_number_screen.dart';
 
@@ -99,6 +101,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await ref.read(authServiceProvider).signOut();
   }
 
+  Future<void> _blockedList(BuildContext context, List<UserProfile> users) async {
+    final s = ref.read(currentSessionProvider);
+    final blocked = users.where((u) => u.blocked).toList();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: blocked.isEmpty
+            ? const Padding(padding: EdgeInsets.all(32), child: Text('Nobody is blocked'))
+            : ListView(shrinkWrap: true, children: [
+                for (final u in blocked)
+                  ListTile(
+                    leading: Avatar(name: u.displayName, size: 40, photoPath: u.photoPath),
+                    title: Text(u.displayName),
+                    trailing: TextButton(
+                      onPressed: () async {
+                        await s?.setBlocked(u.id, false);
+                        if (ctx.mounted) Navigator.pop(ctx);
+                      },
+                      child: const Text('Unblock'),
+                    ),
+                  ),
+              ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(currentSessionProvider);
@@ -141,6 +170,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const InvitesScreen())),
               ),
             ),
+            Card(
+              elevation: 0,
+              child: ListTile(
+                leading: const Icon(Icons.flag_outlined),
+                title: const Text('Reports'),
+                subtitle: const Text('Things members reported to you'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const ReportsScreen())),
+              ),
+            ),
           ],
           const SizedBox(height: 8),
           Card(
@@ -151,6 +190,24 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               subtitle: const Text('Message tone, call ringtone, receive when app is closed'),
               trailing: const Icon(Icons.chevron_right),
               onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const NotificationsScreen())),
+            ),
+          ),
+          Card(
+            elevation: 0,
+            child: ListTile(
+              leading: const Icon(Icons.star_outline),
+              title: const Text('Starred messages'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => Navigator.of(context).push(MaterialPageRoute(builder: (_) => const StarredScreen())),
+            ),
+          ),
+          Card(
+            elevation: 0,
+            child: ListTile(
+              leading: const Icon(Icons.block),
+              title: const Text('Blocked contacts'),
+              trailing: Text('${users.where((u) => u.blocked).length}'),
+              onTap: () => _blockedList(context, users),
             ),
           ),
           _section('Privacy'),

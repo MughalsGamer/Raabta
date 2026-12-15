@@ -38,8 +38,9 @@ dependencies:
   flutter_secure_storage: ^9.2.2
 
   # Media
-  file_picker: ^10.3.3
+  file_picker:
   image_picker: ^1.1.2
+  image: ^4.2.0
   record: ^6.0.0
   just_audio: ^0.9.42
   open_filex: ^4.5.0

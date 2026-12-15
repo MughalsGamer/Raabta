@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// Plain data models mapped to SQLite rows.
 
 enum MessageKind { text, image, video, voice, audio, document, system }
@@ -89,6 +91,9 @@ class Message {
     this.deliveredCount = 0,
     this.recipientCount = 0,
     this.deleted = false,
+    this.starred = false,
+    this.reactions = const {},
+    this.extra,
   });
 
   final String id;
@@ -112,6 +117,18 @@ class Message {
   /// "Delete for everyone" was applied: body/media are gone.
   final bool deleted;
 
+  /// Starred by me (local only).
+  final bool starred;
+
+  /// Emoji reactions: user id -> emoji.
+  final Map<String, String> reactions;
+
+  /// Event data for special messages, e.g. {type: 'calllink'} or
+  /// {type: 'schedule', at: ms, title: ...}.
+  final Map<String, dynamic>? extra;
+
+  String? get eventType => extra?['type'] as String?;
+
   Map<String, Object?> toRow() => {
         'id': id,
         'chat_id': chatId,
@@ -123,7 +140,26 @@ class Message {
         'is_outgoing': isOutgoing ? 1 : 0,
         'status': status,
         'forwarded': forwarded ? 1 : 0,
+        'extra': extra == null ? null : jsonEncode(extra),
       };
+
+  static Map<String, String> _decodeReactions(Object? raw) {
+    if (raw is! String || raw.isEmpty) return const {};
+    try {
+      final v = jsonDecode(raw);
+      if (v is Map) return {for (final e in v.entries) e.key.toString(): e.value.toString()};
+    } catch (_) {}
+    return const {};
+  }
+
+  static Map<String, dynamic>? _decodeExtra(Object? raw) {
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      final v = jsonDecode(raw);
+      if (v is Map<String, dynamic>) return v;
+    } catch (_) {}
+    return null;
+  }
 
   static Message fromRow(Map<String, Object?> r, {MediaInfo? media, Transfer? transfer}) => Message(
         id: r['id'] as String,
@@ -141,6 +177,9 @@ class Message {
         deliveredCount: r['delivered_count'] as int? ?? 0,
         recipientCount: r['recipient_count'] as int? ?? 0,
         deleted: (r['deleted'] as int? ?? 0) == 1,
+        starred: (r['starred'] as int? ?? 0) == 1,
+        reactions: _decodeReactions(r['reactions']),
+        extra: _decodeExtra(r['extra']),
       );
 }
 
@@ -156,6 +195,14 @@ class Chat {
     this.lastStatus,
     this.lastOutgoing = false,
     this.photoPath,
+    this.mutedUntil = 0,
+    this.favourite = false,
+    this.listName,
+    this.theme,
+    this.disappearSecs = 0,
+    this.toneUri,
+    this.photoHash,
+    this.photoLocalHash,
   });
 
   final String id;
@@ -168,10 +215,30 @@ class Chat {
   final String? lastStatus;
   final bool lastOutgoing;
 
-  /// Local copy of the friend's profile photo (1:1 chats only).
+  /// Local copy of the friend's profile photo (1:1) or the group photo.
   final String? photoPath;
 
+  /// 0 = not muted, -1 = always, otherwise epoch ms.
+  final int mutedUntil;
+  final bool favourite;
+  final String? listName;
+
+  /// Wallpaper: '#RRGGBB' or a local image path.
+  final String? theme;
+
+  /// Disappearing messages timer (0 = off).
+  final int disappearSecs;
+
+  /// Custom notification tone for this chat (content:// uri or 'silent').
+  final String? toneUri;
+
+  /// Group photo hash advertised in Firebase / of our local copy.
+  final String? photoHash;
+  final String? photoLocalHash;
+
   bool get isGroup => type == 'group';
+  bool get isMuted => mutedUntil == -1 || mutedUntil > DateTime.now().millisecondsSinceEpoch;
+  bool get needsPhoto => photoHash != null && photoHash != photoLocalHash;
 }
 
 class UserProfile {
@@ -188,6 +255,7 @@ class UserProfile {
     this.photoPath,
     this.photoLocalHash,
     this.contactName,
+    this.blocked = false,
   });
 
   final String id;
@@ -220,6 +288,12 @@ class UserProfile {
 
   bool get needsPhoto => photoHash != null && photoHash != photoLocalHash;
 
+  /// I blocked this person (local only).
+  final bool blocked;
+
+  /// Saved in my phone's contacts.
+  bool get isContact => contactName != null;
+
   static UserProfile fromRow(Map<String, Object?> r) => UserProfile(
         id: r['id'] as String,
         name: r['name'] as String,
@@ -233,6 +307,7 @@ class UserProfile {
         photoPath: r['photo_path'] as String?,
         photoLocalHash: r['photo_local_hash'] as String?,
         contactName: r['contact_name'] as String?,
+        blocked: (r['blocked'] as int? ?? 0) == 1,
       );
 }
 

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
 
 import '../../core/ids.dart';
 import '../../core/phone.dart';
@@ -8,6 +9,7 @@ import '../../data/models/models.dart';
 import '../../state/providers.dart';
 import '../../widgets/common.dart';
 import '../contacts/contact_info_screen.dart';
+import '../media/crop_screen.dart';
 
 final _membersProvider = FutureProvider.autoDispose.family<List<String>, String>((ref, chatId) async {
   final s = ref.watch(currentSessionProvider);
@@ -47,10 +49,12 @@ class GroupInfoScreen extends ConsumerWidget {
   Future<void> _addMembers(BuildContext context, WidgetRef ref, List<String> current) async {
     final s = ref.read(currentSessionProvider);
     if (s == null) return;
-    final candidates = (await s.users.all()).where((u) => u.id != s.uid && !current.contains(u.id)).toList();
+    final candidates = (await s.users.all())
+        .where((u) => u.id != s.uid && !current.contains(u.id) && u.isContact && !u.blocked)
+        .toList();
     if (!context.mounted) return;
     if (candidates.isEmpty) {
-      showSnack(context, 'All friends are already in the group');
+      showSnack(context, 'Everyone in your contacts is already in the group');
       return;
     }
     final picked = <String>{};
@@ -93,6 +97,45 @@ class GroupInfoScreen extends ConsumerWidget {
     }
   }
 
+  Future<void> _photo(BuildContext context, WidgetRef ref, Chat? chat) async {
+    final s = ref.read(currentSessionProvider);
+    if (s == null) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Wrap(children: [
+          ListTile(
+              leading: const Icon(Icons.photo_camera_outlined),
+              title: const Text('Camera'),
+              onTap: () => Navigator.pop(ctx, 'camera')),
+          ListTile(
+              leading: const Icon(Icons.photo_outlined), title: const Text('Gallery'), onTap: () => Navigator.pop(ctx, 'gallery')),
+          if (chat?.photoPath != null)
+            ListTile(
+              leading: const Icon(Icons.delete_outline, color: RaabtaColors.danger),
+              title: const Text('Remove photo'),
+              onTap: () => Navigator.pop(ctx, 'remove'),
+            ),
+        ]),
+      ),
+    );
+    if (choice == null || !context.mounted) return;
+    try {
+      if (choice == 'remove') {
+        await s.avatars.removeGroupPhoto(chatId);
+        return;
+      }
+      final bytes = await pickAndCropPhoto(context,
+          source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery, title: 'Group photo');
+      if (bytes == null) return;
+      await s.avatars.setGroupPhotoBytes(chatId, bytes);
+      if (context.mounted) showSnack(context, 'Group photo updated — members get it when they connect');
+    } catch (e) {
+      if (context.mounted) showSnack(context, 'Couldn\'t set group photo: $e', error: true);
+    }
+  }
+
   Future<void> _leave(BuildContext context, WidgetRef ref) async {
     final s = ref.read(currentSessionProvider);
     if (s == null) return;
@@ -119,7 +162,7 @@ class GroupInfoScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(currentSessionProvider);
-    final chat = (ref.watch(chatListProvider).valueOrNull ?? const <Chat>[]).where((c) => c.id == chatId).firstOrNull;
+    final chat = ref.watch(chatProvider(chatId)).valueOrNull;
     final memberIds = ref.watch(_membersProvider(chatId)).valueOrNull ?? const <String>[];
     final users = {for (final u in ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[]) u.id: u};
     final presence = ref.watch(presenceProvider).valueOrNull ?? const {};
@@ -131,7 +174,24 @@ class GroupInfoScreen extends ConsumerWidget {
       body: ListView(
         padding: const EdgeInsets.symmetric(vertical: 24),
         children: [
-          Center(child: Avatar(name: chat?.title ?? 'Group', size: 120, group: true)),
+          Center(
+            child: GestureDetector(
+              onTap: iAmIn ? () => _photo(context, ref, chat) : null,
+              child: Stack(children: [
+                Avatar(name: chat?.title ?? 'Group', size: 120, group: true, photoPath: chat?.photoPath),
+                if (iAmIn)
+                  const Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: CircleAvatar(
+                      radius: 20,
+                      backgroundColor: RaabtaColors.teal,
+                      child: Icon(Icons.photo_camera, color: Colors.white, size: 20),
+                    ),
+                  ),
+              ]),
+            ),
+          ),
           const SizedBox(height: 12),
           Center(
             child: Row(mainAxisSize: MainAxisSize.min, children: [

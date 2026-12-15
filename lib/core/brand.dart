@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 
 import 'theme.dart';
 
-
+/// Brand assets (assets/images/).
+///  * mark      — the "R" icon logo (app icon, splash, small places)
+///  * wordmark  — the long "RAABTA" logo (inside the app: splash, login, home)
 class BrandAssets {
   BrandAssets._();
 

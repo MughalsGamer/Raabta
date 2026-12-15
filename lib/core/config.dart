@@ -16,6 +16,7 @@ class AppConfig {
   static const List<String> stunUrls = [
     'stun:stun.l.google.com:19302',
     'stun:stun1.l.google.com:19302',
+    'stun:stun.cloudflare.com:3478',
   ];
 
   static bool get hasTurn => turnUrl.isNotEmpty;
@@ -37,6 +38,8 @@ class AppConfig {
       'iceServers': servers,
       'sdpSemantics': 'unified-plan',
       'iceCandidatePoolSize': 2,
+      'bundlePolicy': 'max-bundle',
+      'rtcpMuxPolicy': 'require',
     };
   }
 
@@ -74,6 +77,6 @@ class AppConfig {
   static const Duration signalMaxAge = Duration(minutes: 2);
 
   /// Reconnect backoff.
-  static const Duration minBackoff = Duration(seconds: 2);
-  static const Duration maxBackoff = Duration(minutes: 2);
+  static const Duration minBackoff = Duration(seconds: 1);
+  static const Duration maxBackoff = Duration(seconds: 45);
 }

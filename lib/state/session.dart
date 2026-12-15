@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../core/config.dart';
+import '../core/format.dart';
 import '../core/ids.dart';
 import '../core/log.dart';
 import '../data/db/app_database.dart';
@@ -29,6 +30,7 @@ import '../services/rtc/call_service.dart';
 import '../services/rtc/peer_manager.dart';
 import '../services/security/identity_service.dart';
 import '../services/transfer/outbox.dart';
+import '../services/transfer/protocol.dart';
 import '../services/transfer/transfer_engine.dart';
 
 /// Everything that exists while a member is signed in. Built once per login,
@@ -88,6 +90,8 @@ class RaabtaSession {
   String? openChatId;
   final Map<String, int> _wakeSentAt = {};
   Timer? _maintenance;
+  Timer? _disappearTimer;
+  StreamSubscription? _eventSub;
 
   static Future<RaabtaSession> start(String uid, AppDatabase db) async {
     final rtdb = FirebaseDatabase.instance;
@@ -116,6 +120,7 @@ class RaabtaSession {
 
     late final RaabtaSession session;
     Future<bool> authorize(String chatId, String peer) async {
+      if (await users.isBlocked(peer)) return false;
       final dmPeer = peerFromDmChatId(chatId, uid);
       if (dmPeer != null) {
         if (dmPeer != peer) return false;
@@ -145,6 +150,8 @@ class RaabtaSession {
       store: store,
       engine: engine,
       requestConnection: (peer) => session.requestConnection(peer),
+      isBlocked: users.isBlocked,
+      onSent: (m) => unawaited(session.notifications.onSent(m)),
     );
     final calls = CallService(
       me: uid,
@@ -153,12 +160,14 @@ class RaabtaSession {
       allowRelay: allowRelay,
       onCallLog: (peer, text, {required bool outgoing, required bool missed}) =>
           session.logCall(peer, text, outgoing: outgoing, missed: missed),
+      isBlocked: users.isBlocked,
     );
 
     final avatars = AvatarService(
       me: uid,
       dir: Directory(p.join(docs.path, 'media', 'avatars')),
       users: users,
+      chats: chats,
       directory: directory,
       engine: engine,
     );
@@ -166,7 +175,8 @@ class RaabtaSession {
     engine.onAttach = (peer) => unawaited(avatars.onPeerConnected(peer));
     engine.onCustom = (peer, env) async {
       try {
-        await avatars.handle(peer, env);
+        if (await avatars.handle(peer, env)) return;
+        await session._onControl(peer, env);
       } catch (e) {
         log('session', 'custom envelope error: $e');
       }
@@ -229,6 +239,9 @@ class RaabtaSession {
     // 4. Housekeeping now and every 6 hours.
     unawaited(session._housekeeping());
     session._maintenance = Timer.periodic(const Duration(hours: 6), (_) => session._housekeeping());
+    session._disappearTimer = Timer.periodic(const Duration(minutes: 1), (_) => session._expireMessages());
+    unawaited(session._expireMessages());
+    session._eventSub = engine.incoming.listen((e) => unawaited(session._onIncomingEvent(e.message)));
     return session;
   }
 
@@ -350,6 +363,183 @@ class RaabtaSession {
     }
   }
 
+  // ---------------------------------------------------------------------------
+  // Chat actions (WhatsApp-style menu)
+
+  Future<List<String>> _others(String chatId) async => (await chats.members(chatId)).where((u) => u != uid).toList();
+
+  /// Emoji reaction on a message ('' removes mine).
+  Future<void> react(Message m, String emoji) async {
+    final current = m.reactions[uid];
+    final e = current == emoji ? '' : emoji; // same emoji again = remove
+    await messages.setReaction(m.id, uid, e);
+    for (final peer in await _others(m.chatId)) {
+      await engine.sendOrQueue(peer, 'react:${m.id}', T.react, {'id': m.id, 'e': e});
+      if (!engine.isOpen(peer)) requestConnection(peer);
+    }
+  }
+
+  /// Disappearing messages for everyone in the chat (0 = off).
+  Future<void> setDisappearing(String chatId, int secs) async {
+    await chats.setDisappear(chatId, secs);
+    await messages.addSystem(chatId,
+        secs == 0 ? 'You turned off disappearing messages' : 'You turned on disappearing messages (${formatTimer(secs)})');
+    for (final peer in await _others(chatId)) {
+      await engine.sendOrQueue(peer, 'disappear:$chatId', T.chatSet, {'chatId': chatId, 'disappear': secs});
+      if (!engine.isOpen(peer)) requestConnection(peer);
+    }
+  }
+
+  Future<void> _onControl(String peer, Map<String, dynamic> env) async {
+    switch (env['t']) {
+      case T.react:
+        final id = env['id'];
+        final e = env['e'];
+        if (!isUuid(id) || e is! String || e.length > 16) return;
+        final m = await messages.get(id as String);
+        if (m == null || !await engine.authorize(m.chatId, peer)) return;
+        await messages.setReaction(id, peer, e);
+      case T.chatSet:
+        final chatId = env['chatId'];
+        final secs = env['disappear'];
+        if (chatId is! String || secs is! int || secs < 0 || secs > 400 * 86400) return;
+        if (!await engine.authorize(chatId, peer)) return;
+        final current = await chats.get(chatId);
+        if (current?.disappearSecs == secs) return;
+        await chats.setDisappear(chatId, secs);
+        final name = (await users.get(peer))?.displayName ?? 'Friend';
+        await messages.addSystem(
+            chatId,
+            secs == 0
+                ? '$name turned off disappearing messages'
+                : '$name turned on disappearing messages (${formatTimer(secs)})');
+    }
+  }
+
+  Future<void> _expireMessages() async {
+    try {
+      for (final c in await chats.withDisappearing()) {
+        final paths = await messages.deleteOlderThan(c.id, nowMs() - c.disappearSecs * 1000);
+        for (final p in paths) {
+          await store.deleteIfExists(p);
+        }
+      }
+    } catch (e) {
+      log('session', 'disappearing: $e');
+    }
+  }
+
+  /// Reminders for scheduled calls that friends send me.
+  Future<void> _onIncomingEvent(Message m) async {
+    if (m.eventType != 'schedule') return;
+    final at = m.extra?['at'];
+    if (at is! int || at <= nowMs()) return;
+    final who = (await users.get(m.senderId))?.displayName ?? 'Friend';
+    final title = (m.extra?['title'] as String?)?.trim();
+    await NativeBridge.scheduleReminder(
+      id: m.id,
+      at: at,
+      title: '📞 ${title == null || title.isEmpty ? 'Scheduled call' : title}',
+      body: 'Call with $who is starting now. Tap to open the chat.',
+      chatId: m.chatId,
+    );
+  }
+
+  Future<void> sendCallLink(String chatId, {required bool video}) async {
+    await outbox.sendText(
+      chatId,
+      '📞 Join my Raabta ${video ? 'video' : 'voice'} call — tap "Join call" to call me.',
+      extra: {'type': 'calllink', 'host': uid, 'video': video},
+    );
+  }
+
+  Future<void> scheduleCall(String chatId, {required String title, required int at, required bool video}) async {
+    final t = title.trim().isEmpty ? 'Call' : title.trim();
+    final m = await outbox.sendText(
+      chatId,
+      '📅 $t\n${formatWhen(at)} · ${video ? 'Video' : 'Voice'} call',
+      extra: {'type': 'schedule', 'host': uid, 'at': at, 'title': t, 'video': video},
+    );
+    final chat = await chats.get(chatId);
+    await NativeBridge.scheduleReminder(
+      id: m.id,
+      at: at,
+      title: '📞 $t',
+      body: 'Your scheduled call with ${chat?.title ?? 'your friends'} is starting now. Tap to open the chat.',
+      chatId: chatId,
+    );
+  }
+
+  Future<void> clearChat(String chatId, {bool keepStarred = false}) async {
+    for (final p in await messages.clearChat(chatId, keepStarred: keepStarred)) {
+      await store.deleteIfExists(p);
+    }
+  }
+
+  Future<void> deleteChat(String chatId) async {
+    await clearChat(chatId);
+    await chats.setHidden(chatId, true);
+    notifications.clearChat(chatId);
+  }
+
+  Future<void> setBlocked(String peer, bool blocked) async {
+    await users.setBlocked(peer, blocked);
+    final u = await users.get(peer);
+    final chatId = await chats.ensureDm(me: uid, peer: peer, title: u?.name ?? 'Friend');
+    await messages.addSystem(chatId, blocked ? 'You blocked this contact' : 'You unblocked this contact');
+  }
+
+  Future<void> report(String chatId, {required String reason, required bool includeMessages}) async {
+    final chat = await chats.get(chatId);
+    var sample = <String>[];
+    if (includeMessages) {
+      final list = await messages.listForChat(chatId, limit: 5);
+      sample = [
+        for (final m in list)
+          if (!m.deleted && m.kind != MessageKind.system)
+            '${m.isOutgoing ? 'Me' : ((await users.get(m.senderId))?.displayName ?? 'Friend')}: ${m.body ?? '[${m.kind.name}]'}',
+      ];
+    }
+    await directory.report(
+      chatTitle: chat?.title ?? 'Chat',
+      targetUid: chat?.peerId,
+      reason: reason,
+      sample: sample,
+    );
+  }
+
+  /// Writes the chat as text to Downloads/Raabta. Returns where it went.
+  Future<String?> exportChat(String chatId) async {
+    final chat = await chats.get(chatId);
+    final title = chat?.title ?? 'Chat';
+    final names = <String, String>{};
+    Future<String> nameOf(String id) async =>
+        names[id] ??= id == uid ? 'You' : ((await users.get(id))?.displayName ?? 'Friend');
+    final buf = StringBuffer('Raabta chat with $title\nExported ${formatDateTime(nowMs())}\n\n');
+    for (final m in await messages.allForChat(chatId)) {
+      if (m.kind == MessageKind.system) {
+        buf.writeln('[${formatDateTime(m.createdAt)}] ${m.body ?? ''}');
+        continue;
+      }
+      final who = await nameOf(m.isOutgoing ? uid : m.senderId);
+      String text;
+      if (m.deleted) {
+        text = 'This message was deleted';
+      } else if (m.media != null) {
+        text = '<${m.kind.name}: ${m.media!.fileName}>${m.body?.isNotEmpty == true ? ' ${m.body}' : ''}';
+      } else {
+        text = m.body ?? '';
+      }
+      buf.writeln('[${formatDateTime(m.createdAt)}] $who: $text');
+    }
+    final safe = title.replaceAll(RegExp(r'[^A-Za-z0-9 _-]'), '').trim();
+    final name = 'Raabta chat with ${safe.isEmpty ? 'friend' : safe}.txt';
+    final tmp = File(p.join((await getTemporaryDirectory()).path, name));
+    await tmp.writeAsString(buf.toString(), flush: true);
+    final saved = await NativeBridge.saveToDownloads(tmp.path, name);
+    return saved;
+  }
+
   Future<void> leaveGroup(String chatId) async {
     await directory.leaveGroup(groupIdFromChatId(chatId));
     await chats.removeMemberLocal(chatId, uid);
@@ -358,6 +548,8 @@ class RaabtaSession {
   Future<void> dispose() async {
     if (identical(active, this)) active = null;
     _maintenance?.cancel();
+    _disappearTimer?.cancel();
+    await _eventSub?.cancel();
     await notifications.dispose();
     await avatars.dispose();
     calls.dispose();

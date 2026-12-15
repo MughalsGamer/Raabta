@@ -6,6 +6,7 @@ import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../data/models/models.dart';
 import '../../services/firebase/auth_service.dart';
+import '../../services/platform/native_bridge.dart';
 import '../../state/providers.dart';
 import '../../widgets/common.dart';
 
@@ -46,13 +47,25 @@ class _InvitesScreenState extends ConsumerState<InvitesScreen> {
     try {
       final code = await ref.read(authServiceProvider).createInvite(uid);
       await Clipboard.setData(ClipboardData(text: code));
-      if (mounted) showSnack(context, 'New code $code copied — send it to your friend');
       await _load();
+      if (mounted) await _share(code);
     } on AuthException catch (e) {
       if (mounted) showSnack(context, e.message, error: true);
     } finally {
       if (mounted) setState(() => _creating = false);
     }
+  }
+
+  static String _inviteText(String code) =>
+      'Join me on Raabta — our private chat app.\n\n'
+      '1. Install the Raabta app I send you\n'
+      '2. Tap "Create a new account"\n'
+      '3. Enter this invite code: $code\n\n'
+      'The code works only once.';
+
+  Future<void> _share(String code) async {
+    final ok = await NativeBridge.shareText(_inviteText(code), subject: 'Raabta invite', title: 'Send invite code');
+    if (!ok && mounted) showSnack(context, 'Code $code copied — paste it in WhatsApp/SMS to your friend');
   }
 
   @override
@@ -66,8 +79,8 @@ class _InvitesScreenState extends ConsumerState<InvitesScreen> {
           padding: const EdgeInsets.all(16),
           children: [
             const Text(
-              'Create one code per friend and send it by WhatsApp/SMS. '
-              'Your friend enters it under "Create a new account". Each code works only once.',
+              'Only people with your invite code can create an account. Create one code per friend and share it '
+              '(WhatsApp, SMS…). Your friend enters it under "Create a new account". Each code works only once.',
               style: TextStyle(height: 1.45),
             ),
             const SizedBox(height: 16),
@@ -97,15 +110,18 @@ class _InvitesScreenState extends ConsumerState<InvitesScreen> {
                           : 'Used · ${names[i.usedBy] ?? 'member'}',
                     ),
                     trailing: i.usedBy == null
-                        ? IconButton(
-                            tooltip: 'Copy',
-                            icon: const Icon(Icons.copy),
-                            onPressed: () async {
-                              await Clipboard.setData(ClipboardData(text: i.code));
-                              if (context.mounted) showSnack(context, '${i.code} copied');
-                            },
-                          )
-                        : const Icon(Icons.check_circle, color: RaabtaColors.readTick),
+                        ? Row(mainAxisSize: MainAxisSize.min, children: [
+                            IconButton(
+                              tooltip: 'Copy',
+                              icon: const Icon(Icons.copy),
+                              onPressed: () async {
+                                await Clipboard.setData(ClipboardData(text: i.code));
+                                if (context.mounted) showSnack(context, '${i.code} copied');
+                              },
+                            ),
+                            IconButton(tooltip: 'Share', icon: const Icon(Icons.share_outlined), onPressed: () => _share(i.code)),
+                          ])
+                        : const Icon(Icons.check_circle, color: RaabtaColors.online),
                   ),
                 ),
           ],

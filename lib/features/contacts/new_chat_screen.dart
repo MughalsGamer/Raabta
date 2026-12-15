@@ -88,8 +88,20 @@ class _NewChatScreenState extends ConsumerState<NewChatScreen> {
     final s = ref.watch(currentSessionProvider);
     ref.watch(_isAdminProvider); // keep it loaded for the Invite buttons
     final presence = ref.watch(presenceProvider).valueOrNull ?? const {};
-    final all = (ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[]).where((u) => u.id != s?.uid).toList();
-    final members = all.where((u) => _matches(u, _query)).toList()
+    // Privacy like WhatsApp: you only see members saved in your phone's
+    // contacts (or people you already chat with). Anyone else shows up only
+    // when you type their full number.
+    final chatPeers = {
+      for (final c in ref.watch(chatListProvider).valueOrNull ?? const <Chat>[])
+        if (c.peerId != null) c.peerId!,
+    };
+    final typed = PhoneNumbers.normalize(_query);
+    final everyone = (ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[]).where((u) => u.id != s?.uid).toList();
+    bool known(UserProfile u) => u.isContact || chatPeers.contains(u.id);
+    final all = everyone.where(known).toList();
+    final members = everyone
+        .where((u) => known(u) ? _matches(u, _query) : (typed != null && u.phone == typed))
+        .toList()
       ..sort((a, b) {
         // Saved contacts first, then by name.
         final ac = a.contactName != null ? 0 : 1;

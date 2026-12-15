@@ -19,7 +19,14 @@ class ContactsScreen extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final s = ref.watch(currentSessionProvider);
-    final users = (ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[]).where((u) => u.id != s?.uid).toList();
+    final chatPeers = {
+      for (final c in ref.watch(chatListProvider).valueOrNull ?? const <Chat>[])
+        if (c.peerId != null) c.peerId!,
+    };
+    // Only people saved in my phone's contacts (or already chatting with me).
+    final users = (ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[])
+        .where((u) => u.id != s?.uid && (u.isContact || chatPeers.contains(u.id)))
+        .toList();
     final presence = ref.watch(presenceProvider).valueOrNull ?? const {};
     users.sort((a, b) {
       final ao = presence[a.id]?.online ?? false;
@@ -59,7 +66,8 @@ class ContactsScreen extends ConsumerWidget {
             const Padding(
               padding: EdgeInsets.all(32),
               child: Text(
-                'No friends yet. The admin can create codes in Settings › Invite friends.',
+                'No friends to show yet.\n\nSave your friends\' numbers in your phone\'s contacts, then tap ⟳ above. '
+                'Only people in your contacts are shown here.',
                 textAlign: TextAlign.center,
               ),
             ),

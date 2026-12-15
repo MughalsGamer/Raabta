@@ -33,7 +33,7 @@ class CallsScreen extends ConsumerWidget {
                 return ListTile(
                   leading: Avatar(name: e.title, size: 44),
                   title: Text(e.title, style: const TextStyle(fontWeight: FontWeight.w600)),
-                  subtitle: Text('$text · ${formatChatListTime(e.message.createdAt)} ${formatTime(e.message.createdAt)}',
+                  subtitle: Text('$text · ${formatStamp(e.message.createdAt)}',
                       style: TextStyle(color: missed ? RaabtaColors.danger : null)),
                   trailing: e.peerId == null || s == null
                       ? null

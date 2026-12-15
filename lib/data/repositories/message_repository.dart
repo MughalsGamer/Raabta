@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:sqflite/sqflite.dart';
 
 import '../../core/ids.dart';
@@ -43,7 +45,8 @@ class MessageRepository {
           });
         }
       }
-      await txn.update('chats', {'last_message_at': message.createdAt}, where: 'id = ?', whereArgs: [message.chatId]);
+      await txn.update('chats', {'last_message_at': message.createdAt, 'hidden': 0},
+          where: 'id = ?', whereArgs: [message.chatId]);
     });
     _adb.notify('messages');
   }
@@ -58,7 +61,7 @@ class MessageRepository {
       await txn.insert('messages', row);
       if (media != null) await txn.insert('media', media.toRow());
       await txn.rawUpdate(
-        'UPDATE chats SET last_message_at = MAX(last_message_at, ?), unread = unread + ? WHERE id = ?',
+        'UPDATE chats SET last_message_at = MAX(last_message_at, ?), unread = unread + ?, hidden = 0 WHERE id = ?',
         [message.createdAt, chatOpen ? 0 : 1, message.chatId],
       );
       return true;
@@ -299,7 +302,7 @@ class MessageRepository {
     final rows = await _db.rawQuery('''
       SELECT m.*, c.title AS chat_title, c.peer_id AS chat_peer FROM messages m
       JOIN chats c ON c.id = m.chat_id
-      WHERE m.kind = 'system' AND c.type = 'dm'
+      WHERE m.kind = 'system' AND c.type = 'dm' AND m.sender_id != 'system'
       ORDER BY m.created_at DESC LIMIT ?
     ''', [limit]);
     return rows
@@ -323,5 +326,122 @@ class MessageRepository {
       GROUP BY m.kind
     ''');
     return {for (final r in rows) r['kind'] as String: (r['total'] as int?) ?? 0};
+  }
+  // ---------------------------------------------------------------------------
+  // v8: star, reactions, search, clear, disappearing, export
+
+  Future<void> setStarred(List<String> ids, bool starred) async {
+    if (ids.isEmpty) return;
+    final qs = List.filled(ids.length, '?').join(',');
+    await _db.rawUpdate('UPDATE messages SET starred = ? WHERE id IN ($qs)', [starred ? 1 : 0, ...ids]);
+    _adb.notify('messages');
+  }
+
+  /// Sets (or removes, with an empty [emoji]) [userId]'s reaction.
+  Future<bool> setReaction(String messageId, String userId, String emoji) async {
+    final rows = await _db.query('messages', columns: ['reactions'], where: 'id = ?', whereArgs: [messageId], limit: 1);
+    if (rows.isEmpty) return false;
+    final current = <String, String>{};
+    final raw = rows.first['reactions'];
+    if (raw is String && raw.isNotEmpty) {
+      try {
+        final v = jsonDecode(raw);
+        if (v is Map) v.forEach((k, e) => current[k.toString()] = e.toString());
+      } catch (_) {}
+    }
+    if (emoji.isEmpty) {
+      current.remove(userId);
+    } else {
+      current[userId] = emoji;
+    }
+    await _db.update('messages', {'reactions': current.isEmpty ? null : jsonEncode(current)},
+        where: 'id = ?', whereArgs: [messageId]);
+    _adb.notify('messages');
+    return true;
+  }
+
+  Future<List<Message>> search(String chatId, String query, {int limit = 200}) async {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    final rows = await _db.rawQuery(
+      'SELECT * FROM messages WHERE chat_id = ? AND deleted = 0 AND instr(lower(body), ?) > 0 '
+      'ORDER BY created_at DESC LIMIT ?',
+      [chatId, q, limit],
+    );
+    return rows.map((r) => Message.fromRow(r)).toList();
+  }
+
+  Future<List<Message>> starred() async {
+    final rows = await _db.rawQuery('SELECT * FROM messages WHERE starred = 1 ORDER BY created_at DESC LIMIT 500');
+    final out = <Message>[];
+    for (final r in rows) {
+      out.add(Message.fromRow(r, media: await media(r['id'] as String)));
+    }
+    return out;
+  }
+
+  Stream<List<Message>> watchStarred() async* {
+    yield await starred();
+    await for (final t in _adb.changes) {
+      if (t == 'messages') yield await starred();
+    }
+  }
+
+  /// Deletes this chat's messages on this phone. Returns local media paths
+  /// to remove from storage.
+  Future<List<String>> clearChat(String chatId, {bool keepStarred = false}) async {
+    final starredCond = keepStarred ? ' AND m.starred = 0' : '';
+    final paths = await _db.rawQuery(
+      'SELECT md.local_path FROM media md JOIN messages m ON m.id = md.message_id '
+      'WHERE m.chat_id = ?$starredCond AND md.local_path IS NOT NULL',
+      [chatId],
+    );
+    await _db.transaction((txn) async {
+      await txn.delete('messages', where: keepStarred ? 'chat_id = ? AND starred = 0' : 'chat_id = ?', whereArgs: [chatId]);
+      await txn.update('chats', {'unread': 0}, where: 'id = ?', whereArgs: [chatId]);
+    });
+    _adb.notify('messages');
+    _adb.notify('chats');
+    return paths.map((r) => r['local_path'] as String).toList();
+  }
+
+  /// Disappearing messages: deletes messages older than [before] (starred
+  /// messages are kept, like WhatsApp). Returns media paths to delete.
+  Future<List<String>> deleteOlderThan(String chatId, int before) async {
+    final paths = await _db.rawQuery(
+      'SELECT md.local_path FROM media md JOIN messages m ON m.id = md.message_id '
+      "WHERE m.chat_id = ? AND m.created_at < ? AND m.starred = 0 AND m.kind != 'system' AND md.local_path IS NOT NULL",
+      [chatId, before],
+    );
+    final n = await _db.delete('messages',
+        where: "chat_id = ? AND created_at < ? AND starred = 0 AND kind != 'system'", whereArgs: [chatId, before]);
+    if (n > 0) _adb.notify('messages');
+    return paths.map((r) => r['local_path'] as String).toList();
+  }
+
+  /// Every message of a chat, oldest first (for "Export chat").
+  Future<List<Message>> allForChat(String chatId) async {
+    final rows = await _db.rawQuery('SELECT * FROM messages WHERE chat_id = ? ORDER BY created_at ASC', [chatId]);
+    final out = <Message>[];
+    for (final r in rows) {
+      out.add(Message.fromRow(r, media: await media(r['id'] as String)));
+    }
+    return out;
+  }
+
+  /// Adds a local system line (e.g. "Disappearing messages turned on").
+  Future<void> addSystem(String chatId, String text, {String senderId = 'system'}) async {
+    await _db.insert('messages', {
+      'id': newId(),
+      'chat_id': chatId,
+      'sender_id': senderId,
+      'kind': 'system',
+      'body': text,
+      'created_at': nowMs(),
+      'received_at': nowMs(),
+      'is_outgoing': 0,
+      'status': 'read',
+    });
+    _adb.notify('messages');
   }
 }

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
@@ -97,6 +98,13 @@ class TransferEngine {
     return true;
   }
 
+  /// Sends a small control envelope now, or keeps it until [peer] connects.
+  /// A newer op with the same [opId] replaces an older one.
+  Future<void> sendOrQueue(String peer, String opId, String type, Map<String, dynamic> fields) async {
+    if (sendRaw(peer, type, fields)) return;
+    await messages.addPendingOp(opId, peer, type, encodeEnvelope(type, fields));
+  }
+
   /// "Delete for everyone" on one of my own messages.
   Future<void> deleteForEveryone(String messageId, List<String> recipients) async {
     final path = await messages.markDeleted(messageId);
@@ -140,7 +148,13 @@ class TransferEngine {
           await sendNow(peer, m);
         }
         for (final op in await messages.pendingOps(peer)) {
-          if (op.type == T.del) sendRaw(peer, T.del, {'id': op.payload});
+          if (!isOpen(peer)) return;
+          if (op.type == T.del) {
+            sendRaw(peer, T.del, {'id': op.payload}); // removed on del-ack
+          } else {
+            _pipes[peer]!.sendText(op.payload); // small control envelope
+            await messages.removePendingOp(op.id, peer);
+          }
         }
         final receipts = await messages.unsyncedReceiptsFor(peer, me);
         if (receipts.isNotEmpty && isOpen(peer)) {
@@ -170,6 +184,7 @@ class TransferEngine {
         'body': m.body ?? '',
         if (m.replyToId != null) 'replyTo': m.replyToId,
         if (m.forwarded) 'fwd': true,
+        if (m.extra != null) 'x': m.extra,
         'ts': m.createdAt,
       }));
       await messages.markAttempt(m.id, peer);
@@ -437,10 +452,24 @@ class TransferEngine {
       isOutgoing: false,
       status: 'received',
       forwarded: env['fwd'] == true,
+      extra: _safeExtra(env['x']),
     );
     final inserted = await messages.insertIncoming(m, chatOpen: isChatOpen?.call(chatId) ?? false);
     if (inserted) _incoming.add(IncomingEvent(m));
     _ack(peer, id); // always ack, duplicates included
+  }
+
+  /// Only known, small event payloads are accepted from friends.
+  static Map<String, dynamic>? _safeExtra(Object? x) {
+    if (x is! Map<String, dynamic>) return null;
+    final type = x['type'];
+    if (type != 'calllink' && type != 'schedule') return null;
+    try {
+      if (jsonEncode(x).length > 1024) return null;
+    } catch (_) {
+      return null;
+    }
+    return x;
   }
 
   static const _mediaKinds = {'image', 'video', 'voice', 'audio', 'document'};

@@ -74,6 +74,7 @@ const _components = '''
             android:exported="false"
             android:foregroundServiceType="remoteMessaging|dataSync" />
         <receiver android:name=".CallActionReceiver" android:exported="false" />
+        <receiver android:name=".ReminderReceiver" android:exported="false" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -103,6 +104,12 @@ void _patchManifest(Directory appDir) {
   if (!s.contains('.KeepAliveService')) {
     final end = s.lastIndexOf('</application>');
     if (end > 0) s = s.replaceRange(end, end, '$_components    ');
+  } else if (!s.contains('.ReminderReceiver')) {
+    // Upgrading from v6/v7: add the new receiver only.
+    final end = s.lastIndexOf('</application>');
+    if (end > 0) {
+      s = s.replaceRange(end, end, '        <receiver android:name=".ReminderReceiver" android:exported="false" />\n    ');
+    }
   }
   if (!s.contains('android.hardware.camera')) {
     final m = RegExp(r'<manifest[^>]*>').firstMatch(s)!;

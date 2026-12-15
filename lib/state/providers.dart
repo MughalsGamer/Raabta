@@ -63,6 +63,19 @@ final chatListProvider = StreamProvider<List<Chat>>((ref) {
   return s.chats.watchList();
 });
 
+/// One chat's settings/title/photo, live.
+final chatProvider = StreamProvider.family<Chat?, String>((ref, chatId) {
+  final s = ref.watch(currentSessionProvider);
+  if (s == null) return const Stream.empty();
+  return s.chats.watch(chatId);
+});
+
+final starredProvider = StreamProvider<List<Message>>((ref) {
+  final s = ref.watch(currentSessionProvider);
+  if (s == null) return const Stream.empty();
+  return s.messages.watchStarred();
+});
+
 final chatMessagesProvider = StreamProvider.family<List<Message>, String>((ref, chatId) {
   final s = ref.watch(currentSessionProvider);
   if (s == null) return const Stream.empty();

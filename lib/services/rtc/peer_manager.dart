@@ -129,7 +129,9 @@ class PeerManager {
       });
     }));
     _subs.add(Connectivity().onConnectivityChanged.listen((_) {
-      Future<void>.delayed(const Duration(seconds: 3), connectAllOnline);
+      // Network changed (Wi-Fi <-> mobile data): reconnect quickly.
+      _failures.clear();
+      Future<void>.delayed(const Duration(milliseconds: 800), connectAllOnline);
     }));
   }
 
@@ -231,7 +233,7 @@ class PeerManager {
         engine.onText(peer, msg.text);
       }
     };
-    link.connectTimeout = Timer(const Duration(seconds: 25), () {
+    link.connectTimeout = Timer(const Duration(seconds: 15), () {
       if (!link.isOpen) _down(link);
     });
     return link;

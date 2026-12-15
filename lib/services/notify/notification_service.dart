@@ -86,29 +86,43 @@ class NotificationService {
     try {
       if (m.isOutgoing || m.senderId == me || m.kind == MessageKind.system) return;
       if (!await settings.getBool(keyEnabled, fallback: true)) return;
+      final chat = await chats.get(m.chatId);
+      if (chat == null || chat.isMuted) return;
+      final isGroup = chat.isGroup;
       if (_foreground) {
         if (openChatId() == m.chatId) return;
-        if (await settings.getBool(keyInAppSound, fallback: true)) await NativeBridge.playMessageTone();
+        if (await settings.getBool(keyInAppSound, fallback: true)) {
+          await NativeBridge.playMessageTone(type: isGroup ? ToneType.group : ToneType.message, uri: chat.toneUri);
+        }
         return;
       }
       final sender = (await users.get(m.senderId))?.displayName ?? 'Friend';
-      final chat = await chats.get(m.chatId);
-      final isGroup = chat?.type == 'group';
       final showText = await settings.getBool(keyPreview, fallback: true);
       final text = showText ? _preview(m) : 'New message';
       final lines = _lines.putIfAbsent(m.chatId, () => []);
       lines.add(isGroup ? '$sender: $text' : text);
       if (lines.length > 6) lines.removeAt(0);
-      final title = isGroup ? (chat?.title ?? 'Group') : sender;
+      final title = isGroup ? chat.title : sender;
       final body = lines.length == 1 ? lines.first : '${lines.join('\n')}\n(${lines.length} new messages)';
-      await NativeBridge.showMessage(id: notifIdFor(m.chatId), title: title, body: body, chatId: m.chatId);
+      await NativeBridge.showMessage(
+        id: notifIdFor(m.chatId),
+        title: title,
+        body: body,
+        chatId: m.chatId,
+        group: isGroup,
+        tone: chat.toneUri,
+      );
     } catch (e) {
       log('notify', 'message notification failed: $e');
     }
   }
 
   String _preview(Message m) => switch (m.kind) {
-        MessageKind.text => m.body ?? '',
+        MessageKind.text => switch (m.eventType) {
+            'calllink' => '📞 Call link',
+            'schedule' => '📅 Scheduled a call',
+            _ => m.body ?? '',
+          },
         MessageKind.image => '📷 Photo',
         MessageKind.video => '🎥 Video',
         MessageKind.voice => '🎤 Voice message',
@@ -122,6 +136,11 @@ class NotificationService {
     if (phase == _lastPhase) return;
     final was = _lastPhase;
     _lastPhase = phase;
+    if (phase == CallPhase.outgoing) {
+      unawaited(NativeBridge.playOutgoing());
+    } else if (was == CallPhase.outgoing) {
+      unawaited(NativeBridge.stopOutgoing());
+    }
     if (phase == CallPhase.incoming) {
       if (_foreground) {
         unawaited(NativeBridge.playRingtone());
@@ -152,6 +171,16 @@ class NotificationService {
     await _actionSub?.cancel();
     calls.removeListener(_onCall);
     await NativeBridge.stopRingtone();
+    await NativeBridge.stopOutgoing();
     await NativeBridge.cancelCall();
+  }
+
+  /// "Message sent" sound (in-app sounds on, chat not muted).
+  Future<void> onSent(Message m) async {
+    if (!_foreground) return;
+    if (!await settings.getBool(keyInAppSound, fallback: true)) return;
+    final chat = await chats.get(m.chatId);
+    if (chat?.isMuted == true) return;
+    await NativeBridge.playMessageTone(type: ToneType.sent);
   }
 }

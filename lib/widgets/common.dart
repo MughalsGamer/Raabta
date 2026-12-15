@@ -89,7 +89,11 @@ extension on Avatar {
       );
 }
 
-/// Delivery indicator for outgoing messages.
+/// Delivery indicator for outgoing messages, WhatsApp style:
+///  ✓ grey   — saved, waiting for / sent towards your friend
+///  ✓✓ grey  — delivered to their phone
+///  ✓✓ blue  — read
+///  ⚠ red    — failed
 class StatusTicks extends StatelessWidget {
   const StatusTicks({super.key, required this.status, this.size = 16, this.color});
 
@@ -97,18 +101,15 @@ class StatusTicks extends StatelessWidget {
   final double size;
   final Color? color;
 
+  static const readBlue = Color(0xFF34B7F1);
+
   @override
   Widget build(BuildContext context) {
     final meta = color ?? context.chatColors.meta;
     return switch (status) {
-      'pending' => Semantics(label: 'Pending', child: Icon(Icons.schedule, size: size - 2, color: meta)),
-      'sent' => Semantics(label: 'Sent', child: Icon(Icons.done, size: size, color: meta)),
+      'pending' || 'sent' => Semantics(label: 'Sent', child: Icon(Icons.done, size: size, color: meta)),
       'delivered' => Semantics(label: 'Delivered', child: Icon(Icons.done_all, size: size, color: meta)),
-      'read' => Semantics(
-          label: 'Read',
-          child: Icon(Icons.done_all,
-              size: size,
-              color: Theme.of(context).brightness == Brightness.dark ? const Color(0xFF7DD89A) : RaabtaColors.readTick)),
+      'read' => Semantics(label: 'Read', child: Icon(Icons.done_all, size: size, color: readBlue)),
       'failed' => Semantics(label: 'Failed', child: Icon(Icons.error_outline, size: size, color: RaabtaColors.danger)),
       _ => const SizedBox.shrink(),
     };

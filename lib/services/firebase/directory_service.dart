@@ -40,9 +40,7 @@ class DirectoryService {
           photoHash: m['photoHash'] as String?,
           profileFields: true,
         );
-        if (id != _uid) {
-          await _chats.ensureDm(me: _uid, peer: id, title: (m['name'] as String?) ?? 'Friend');
-        }
+        // No automatic 1:1 chats: a chat appears only when someone writes.
       }
     }, onError: (_) {});
 
@@ -67,7 +65,13 @@ class DirectoryService {
       if (v is! Map) return;
       final members = (v['members'] is Map) ? (v['members'] as Map).keys.map((k) => k.toString()).toSet() : <String>{};
       groupMembers[gid] = members;
-      await _chats.upsertGroup(groupId: gid, name: (v['name'] as String?) ?? 'Group', members: members.toList());
+      final photo = v['photoHash'];
+      await _chats.upsertGroup(
+        groupId: gid,
+        name: (v['name'] as String?) ?? 'Group',
+        members: members.toList(),
+        photoHash: photo is String && photo.length == 64 ? photo : null,
+      );
     }, onError: (_) {});
   }
 
@@ -122,6 +126,47 @@ class DirectoryService {
   Future<void> renameGroup(String groupId, String name) async {
     await _db.ref('groups/$groupId/name').set(name.trim());
   }
+
+  Future<void> setGroupPhotoHash(String groupId, String? hash) async {
+    final ref = _db.ref('groups/$groupId/photoHash');
+    if (hash == null) {
+      await ref.remove();
+    } else {
+      await ref.set(hash);
+    }
+  }
+
+  /// Sends a report to the admin(s). Only admins can read /reports.
+  Future<void> report({
+    required String chatTitle,
+    String? targetUid,
+    required String reason,
+    List<String> sample = const [],
+  }) async {
+    await _db.ref('reports').push().set({
+      'by': _uid,
+      'chat': chatTitle.length > 60 ? chatTitle.substring(0, 60) : chatTitle,
+      if (targetUid != null) 'target': targetUid,
+      'reason': reason.length > 500 ? reason.substring(0, 500) : reason,
+      if (sample.isNotEmpty) 'sample': sample.take(5).map((t) => t.length > 300 ? t.substring(0, 300) : t).join('\n'),
+      'at': ServerValue.timestamp,
+    });
+  }
+
+  /// Admin only.
+  Future<List<Map<String, dynamic>>> listReports() async {
+    final snap = await _db.ref('reports').get();
+    final v = snap.value;
+    if (v is! Map) return const [];
+    final out = <Map<String, dynamic>>[];
+    v.forEach((k, r) {
+      if (r is Map) out.add({'id': k.toString(), ...r.map((a, b) => MapEntry(a.toString(), b))});
+    });
+    out.sort((a, b) => ((b['at'] as num?) ?? 0).compareTo((a['at'] as num?) ?? 0));
+    return out;
+  }
+
+  Future<void> deleteReport(String id) => _db.ref('reports/$id').remove();
 
   Future<void> leaveGroup(String groupId) async {
     await _db.ref().update({

@@ -47,7 +47,13 @@ class _NewGroupScreenState extends ConsumerState<NewGroupScreen> {
   @override
   Widget build(BuildContext context) {
     final s = ref.watch(currentSessionProvider);
-    final users = (ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[]).where((u) => u.id != s?.uid).toList();
+    final chatPeers = {
+      for (final c in ref.watch(chatListProvider).valueOrNull ?? const <Chat>[])
+        if (c.peerId != null) c.peerId!,
+    };
+    final users = (ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[])
+        .where((u) => u.id != s?.uid && !u.blocked && (u.isContact || chatPeers.contains(u.id)))
+        .toList();
     return Scaffold(
       appBar: AppBar(title: const Text('New group')),
       body: ListView(

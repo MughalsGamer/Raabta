@@ -29,6 +29,9 @@ class T {
   static const delAck = 'del-ack';
   static const avatarReq = 'avatar-req';
   static const avatar = 'avatar';
+  static const avatarPart = 'avatar-part';
+  static const react = 'react';
+  static const chatSet = 'chat-set';
 }
 
 String encodeEnvelope(String type, Map<String, dynamic> fields) => jsonEncode({'t': type, ...fields});

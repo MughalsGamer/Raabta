@@ -5,15 +5,14 @@ import '../../core/brand.dart';
 import '../../core/format.dart';
 import '../../core/theme.dart';
 import '../../data/models/models.dart';
-import '../../services/rtc/peer_manager.dart';
 import '../../state/providers.dart';
 import '../../widgets/common.dart';
 import '../chat/chat_screen.dart';
+import '../chat/starred_screen.dart';
 import '../contacts/new_chat_screen.dart';
 import '../groups/new_group_screen.dart';
 import '../settings/profile_screen.dart';
 
-enum _Filter { all, unread, groups }
 
 class ChatListScreen extends ConsumerStatefulWidget {
   const ChatListScreen({super.key});
@@ -23,25 +22,30 @@ class ChatListScreen extends ConsumerStatefulWidget {
 }
 
 class _ChatListScreenState extends ConsumerState<ChatListScreen> {
-  _Filter _filter = _Filter.all;
+  /// 'all' | 'unread' | 'fav' | 'groups' | 'list:<name>'
+  String _filter = 'all';
   String _query = '';
 
   @override
   Widget build(BuildContext context) {
     final chats = ref.watch(chatListProvider).valueOrNull ?? const <Chat>[];
     final presence = ref.watch(presenceProvider).valueOrNull ?? const {};
-    final links = ref.watch(linkStatesProvider).valueOrNull ?? const {};
     final me = ref.watch(currentSessionProvider)?.uid;
     final dark = Theme.of(context).brightness == Brightness.dark;
     final muted = dark ? RaabtaColors.darkMuted : RaabtaColors.muted;
 
-    final friends = chats.where((c) => !c.isGroup).length;
-    final online = presence.entries.where((e) => e.key != me && e.value.online).length;
-    final direct = links.values.where((s) => s == LinkState.connected).length;
+    final users = ref.watch(usersProvider).valueOrNull ?? const <UserProfile>[];
+    final contacts = users.where((u) => u.id != me && (u.isContact || chats.any((c) => c.peerId == u.id))).toList();
+    final friends = contacts.length;
+    final online = contacts.where((u) => presence[u.id]?.online ?? false).length;
+    final lists = {for (final c in chats) if (c.listName != null) c.listName!}.toList()..sort();
+    if (_filter.startsWith('list:') && !lists.contains(_filter.substring(5))) _filter = 'all';
 
     final visible = chats.where((c) {
-      if (_filter == _Filter.unread && c.unread == 0) return false;
-      if (_filter == _Filter.groups && !c.isGroup) return false;
+      if (_filter == 'unread' && c.unread == 0) return false;
+      if (_filter == 'fav' && !c.favourite) return false;
+      if (_filter == 'groups' && !c.isGroup) return false;
+      if (_filter.startsWith('list:') && c.listName != _filter.substring(5)) return false;
       if (_query.isNotEmpty && !c.title.toLowerCase().contains(_query.toLowerCase())) return false;
       return true;
     }).toList();
@@ -56,6 +60,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
               final page = switch (v) {
                 'group' => const NewGroupScreen() as Widget,
                 'profile' => const ProfileScreen(),
+                'starred' => const StarredScreen(),
                 _ => const NewChatScreen(),
               };
               Navigator.of(context).push(MaterialPageRoute(builder: (_) => page));
@@ -63,6 +68,7 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'group', child: Text('New group')),
               PopupMenuItem(value: 'chat', child: Text('New chat')),
+              PopupMenuItem(value: 'starred', child: Text('Starred messages')),
               PopupMenuItem(value: 'profile', child: Text('Profile')),
             ],
           ),
@@ -94,14 +100,16 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
               children: [
-                for (final f in _Filter.values)
+                for (final f in ['all', 'unread', 'fav', 'groups', for (final l in lists) 'list:$l'])
                   Padding(
                     padding: const EdgeInsets.only(right: 8),
                     child: ChoiceChip(
                       label: Text(switch (f) {
-                        _Filter.all => 'All',
-                        _Filter.unread => 'Unread',
-                        _Filter.groups => 'Groups',
+                        'all' => 'All',
+                        'unread' => 'Unread',
+                        'fav' => 'Favourites',
+                        'groups' => 'Groups',
+                        _ => f.substring(5),
                       }),
                       selected: _filter == f,
                       onSelected: (_) => setState(() => _filter = f),
@@ -118,11 +126,11 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
               borderRadius: BorderRadius.circular(12),
             ),
             child: Row(children: [
-              Icon(Icons.hub_outlined, size: 16, color: dark ? RaabtaColors.marigold : RaabtaColors.marigoldText),
+              Icon(Icons.circle, size: 10, color: online > 0 ? RaabtaColors.online : muted),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '$online / $friends friends online · $direct direct P2P',
+                  '$online / $friends friends online',
                   style: TextStyle(fontSize: 12.5, color: dark ? RaabtaColors.darkInk : const Color(0xFF8A3B22)),
                 ),
               ),
@@ -136,6 +144,8 @@ class _ChatListScreenState extends ConsumerState<ChatListScreen> {
                       child: Text(
                         chats.isEmpty
                             ? 'No chats yet. Tap (+) below to pick a contact.'
+                            : _filter == 'fav'
+                                ? 'No favourites yet. Open a chat › ⋮ › Add to favourites.'
                             : 'Nothing found',
                         textAlign: TextAlign.center,
                         style: TextStyle(color: muted),
@@ -204,17 +214,28 @@ class _ChatTile extends StatelessWidget {
                         style: TextStyle(fontSize: 13.5, color: muted),
                       ),
                     ),
-                    if (chat.unread > 0)
+                    if (chat.isMuted) ...[
+                      const SizedBox(width: 4),
+                      Icon(Icons.volume_off, size: 16, color: muted),
+                    ],
+                    if (chat.favourite) ...[
+                      const SizedBox(width: 4),
+                      Icon(Icons.favorite, size: 14, color: muted),
+                    ],
+                    if (chat.unread > 0) ...[
+                      const SizedBox(width: 4),
                       Container(
                         constraints: const BoxConstraints(minWidth: 20),
                         height: 20,
                         padding: const EdgeInsets.symmetric(horizontal: 6),
                         alignment: Alignment.center,
-                        decoration: BoxDecoration(color: accent, borderRadius: BorderRadius.circular(999)),
+                        decoration: BoxDecoration(
+                            color: chat.isMuted ? muted : accent, borderRadius: BorderRadius.circular(999)),
                         child: Text('${chat.unread}',
                             style: TextStyle(
                                 color: Theme.of(context).colorScheme.onPrimary, fontSize: 11.5, fontWeight: FontWeight.w600)),
                       ),
+                    ],
                   ]),
                 ],
               ),

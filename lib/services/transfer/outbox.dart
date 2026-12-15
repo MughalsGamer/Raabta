@@ -27,6 +27,8 @@ class Outbox {
     required this.store,
     required this.engine,
     required this.requestConnection,
+    this.isBlocked,
+    this.onSent,
     Map<String, int>? limits,
   }) : limits = limits ?? AppConfig.defaultLimitsBytes;
 
@@ -40,15 +42,26 @@ class Outbox {
   /// Asks the connection layer to reach [peer] (and wake them if offline).
   final void Function(String peer) requestConnection;
 
+  /// Blocked people can't be messaged (unblock first).
+  final Future<bool> Function(String peer)? isBlocked;
+
+  /// Called after a message is saved (plays the "sent" sound).
+  final void Function(Message m)? onSent;
+
   Future<List<String>> recipientsFor(String chatId) async {
     final members = await chats.members(chatId);
     if (isGroupChatId(chatId) && !members.contains(me)) {
       throw SendException('You are no longer a member of this group');
     }
-    return members.where((m) => m != me).toList();
+    final others = members.where((m) => m != me).toList();
+    if (!isGroupChatId(chatId) && others.length == 1 && await (isBlocked?.call(others.first) ?? Future.value(false))) {
+      throw SendException('You blocked this contact. Unblock to send a message.');
+    }
+    return others;
   }
 
-  Future<Message> sendText(String chatId, String text, {String? replyToId, bool forwarded = false}) async {
+  Future<Message> sendText(String chatId, String text,
+      {String? replyToId, bool forwarded = false, Map<String, dynamic>? extra}) async {
     final body = text.trim();
     if (body.isEmpty) throw SendException('Can\'t send an empty message');
     if (body.length > 65536) throw SendException('Message is too long');
@@ -65,9 +78,11 @@ class Outbox {
       isOutgoing: true,
       status: 'pending',
       forwarded: forwarded,
+      extra: extra,
     );
     await messages.createOutgoing(message: m, recipients: recipients);
     _dispatch(m, recipients);
+    onSent?.call(m);
     return m;
   }
 
@@ -126,6 +141,7 @@ class Outbox {
     );
     final saved = (await messages.get(id))!;
     _dispatch(saved, recipients);
+    onSent?.call(saved);
     return saved;
   }
 

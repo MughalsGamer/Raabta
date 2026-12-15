@@ -171,3 +171,18 @@ Limits (honest):
 * Custom audio files need Android 10+. Android 14+ may require allowing *full-screen notifications* (button in the screen above).
 
 After updating: `dart run tool/setup_android.dart` again (writes MainActivity.kt + RaabtaNative.kt and the manifest entries), then `flutter clean` and `flutter run`. Publish the updated `firebase/database.rules.json` (adds `status/$uid/reachable`).
+
+## v8 — WhatsApp-style chat features
+
+* **Ticks**: ✓ grey = sent from your phone (waiting for friend), ✓✓ grey = delivered, ✓✓ blue = read. Times are shown as 12-hour AM/PM.
+* **Reply**: swipe a message to the right, or long-press › Reply. Tap a quote to jump to the original.
+* **Long-press = select mode**: reply, react (emoji), star, copy, forward (to chats or contacts), delete for me / for everyone.
+* **Chat ⋮ menu**: Contact/Group info, Search (highlights + ↑↓), Select messages, Mute (8 h / 1 week / always), Notification tone per chat, Disappearing messages (24 h / 7 d / 90 d, synced to everyone, starred kept), Chat theme (colours or your photo), Favourites, Lists (filter chips on the chat list), Export chat (.txt to Downloads/Raabta), Close chat, Send call link, Schedule call (reminder on every phone), Report to admin, Block/Unblock, Clear chat, Delete chat.
+* **Tones**: Settings › Notifications & sounds lists every tone saved on the phone (notification tones, ringtones, alarms) or your own audio file, separately for: message received, group message, message sent, incoming call, outgoing call (ringback). Each chat can also have its own tone.
+* **Photos**: profile and group photos with a crop/zoom/rotate screen. Photos are saved on each phone only; Firebase stores just a hash. Photos now travel in small pieces, which fixes photos never arriving (a WebRTC message can't be bigger than ~64 KB).
+* **Privacy**: no automatic chats for every member. Friends/New chat/New group only show members saved in your phone's contacts (or people you already chat with); others appear only if you type their full number.
+* **Admin**: Settings › Reports. Invite codes can be shared straight to WhatsApp/SMS.
+
+After updating: add `image: ^4.2.0` to pubspec (included), run `dart run tool/setup_android.dart` again, `flutter clean`, `flutter pub get`, and publish the updated `firebase/database.rules.json` (adds `groups/$gid/photoHash` and `/reports`).
+
+Limits: group calls are not available (call links/scheduled calls in groups call the host 1:1). Blocking is enforced on your phone; a blocked person can still see your online status. Scheduled-call reminders may be a few minutes late on phones that don't allow exact alarms.

@@ -24,7 +24,7 @@ class ContactInfoScreen extends ConsumerWidget {
     final status = (p?.online ?? false)
         ? 'online'
         : (p != null && p.lastChanged > 0)
-            ? 'last seen ${formatChatListTime(p.lastChanged)} ${formatTime(p.lastChanged)}'
+            ? formatLastSeen(p.lastChanged)
             : 'offline';
     return Scaffold(
       appBar: AppBar(title: const Text('Contact info')),

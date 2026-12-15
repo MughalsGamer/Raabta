@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -10,6 +9,7 @@ import '../../services/notify/notification_service.dart';
 import '../../services/platform/native_bridge.dart';
 import '../../state/providers.dart';
 import '../../widgets/common.dart';
+import 'tone_picker_screen.dart';
 
 /// Settings › Notifications & sounds.
 class NotificationsScreen extends ConsumerStatefulWidget {
@@ -24,7 +24,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
   bool _preview = true;
   bool _inAppSound = true;
   bool _keepAlive = true;
-  ToneInfo _tones = const ToneInfo(message: 'Default', call: 'Default');
+  Map<String, String> _tones = const {};
+  Map<String, String?> _toneUris = const {};
+  bool _nativeOk = true;
   bool _notifAllowed = true;
   bool _batteryOk = true;
   bool _fullScreenOk = true;
@@ -58,6 +60,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
     final inApp = await st.getBool(NotificationService.keyInAppSound, fallback: true);
     final keep = await s.keepAliveEnabled();
     final tones = await NativeBridge.getTones();
+    final uris = await NativeBridge.getToneUris();
+    final nativeVersion = await NativeBridge.nativeVersion();
     final notif = await Permission.notification.isGranted;
     final battery = await NativeBridge.isBatteryExempt();
     final full = await NativeBridge.canFullScreen();
@@ -68,6 +72,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
       _inAppSound = inApp;
       _keepAlive = keep;
       _tones = tones;
+      _toneUris = uris;
+      _nativeOk = nativeVersion != null && nativeVersion >= NativeBridge.expectedNativeVersion;
       _notifAllowed = notif;
       _batteryOk = battery;
       _fullScreenOk = full;
@@ -80,79 +86,35 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
   }
 
   Future<void> _chooseTone(String type) async {
-    final isCall = type == 'call';
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 8),
-              child: Text(isCall ? 'Call ringtone' : 'Message tone',
-                  style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
-            ),
-            ListTile(
-              leading: const Icon(Icons.phone_android),
-              title: const Text('Phone default'),
-              onTap: () => Navigator.pop(ctx, 'default'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.library_music_outlined),
-              title: const Text('Choose from phone tones'),
-              onTap: () => Navigator.pop(ctx, 'system'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.audio_file_outlined),
-              title: const Text('Use my own audio file'),
-              subtitle: const Text('MP3 / OGG / M4A — Android 10 or newer'),
-              onTap: () => Navigator.pop(ctx, 'file'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.volume_off_outlined),
-              title: const Text('Silent'),
-              onTap: () => Navigator.pop(ctx, 'silent'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
+    final r = await Navigator.of(context).push<ToneChoice>(MaterialPageRoute(
+      builder: (_) => TonePickerScreen(
+        type: type,
+        title: ToneType.label(type),
+        currentUri: _toneUris[type],
+        defaultLabel: switch (type) {
+          ToneType.sent => 'Default (soft beep)',
+          ToneType.outgoing => 'Default (ringback)',
+          _ => 'Phone default',
+        },
       ),
-    );
-    if (choice == null) return;
-    String? title;
-    switch (choice) {
-      case 'default':
-        title = await NativeBridge.setTone(type, null);
-      case 'silent':
-        title = await NativeBridge.setTone(type, 'silent');
-      case 'system':
-        final uri = await NativeBridge.pickSystemTone(type);
-        if (uri == null) return;
-        title = await NativeBridge.setTone(type, uri);
-      case 'file':
-        final r = await FilePicker.platform.pickFiles(type: FileType.audio);
-        final path = r?.files.single.path;
-        if (path == null) return;
-        title = await NativeBridge.importTone(type, path);
-        if (title == null && mounted) {
-          showSnack(context, 'Couldn\'t use this file (needs Android 10+ and a normal audio file)', error: true);
-          return;
-        }
-    }
+    ));
+    if (r == null) return;
+    final title = await NativeBridge.setTone(type, r.uri);
     await _load();
-    if (mounted && title != null) showSnack(context, '${isCall ? 'Ringtone' : 'Message tone'}: $title');
+    if (mounted && title != null) showSnack(context, '${ToneType.label(type)}: $title');
   }
 
-  Future<void> _play(String type) async {
-    if (type == 'call') {
-      await NativeBridge.playRingtone();
-      await Future<void>.delayed(const Duration(seconds: 4));
-      await NativeBridge.stopRingtone();
-    } else {
-      await NativeBridge.playMessageTone();
-    }
-  }
+  Widget _toneTile(String type, IconData icon) => ListTile(
+        leading: Icon(icon),
+        title: Text(ToneType.label(type)),
+        subtitle: Text(_tones[type] ?? 'Default'),
+        trailing: IconButton(
+          tooltip: 'Play',
+          icon: const Icon(Icons.play_circle_outline),
+          onPressed: () => NativeBridge.previewTone(_toneUris[type], type: type),
+        ),
+        onTap: () => _chooseTone(type),
+      );
 
   Future<void> _testNotification() async {
     if (!_notifAllowed) {
@@ -178,6 +140,19 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
           : ListView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
               children: [
+                if (!_nativeOk)
+                  Card(
+                    elevation: 0,
+                    color: RaabtaColors.warnBg,
+                    child: const Padding(
+                      padding: EdgeInsets.all(14),
+                      child: Text(
+                        'The Android part of Raabta is missing or old, so tones and background notifications '
+                        'won\'t work.\n\nOn your PC run:  dart run tool/setup_android.dart\nthen  flutter clean  and build again.',
+                        style: TextStyle(color: Color(0xFF8A3B22), height: 1.4),
+                      ),
+                    ),
+                  ),
                 _section('Messages'),
                 Card(
                   elevation: 0,
@@ -191,17 +166,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                         _setBool(NotificationService.keyEnabled, v);
                       },
                     ),
-                    ListTile(
-                      leading: const Icon(Icons.music_note_outlined),
-                      title: const Text('Notification tone'),
-                      subtitle: Text(_tones.message),
-                      trailing: IconButton(
-                        tooltip: 'Play',
-                        icon: const Icon(Icons.play_circle_outline),
-                        onPressed: () => _play('message'),
-                      ),
-                      onTap: () => _chooseTone('message'),
-                    ),
+                    _toneTile(ToneType.message, Icons.music_note_outlined),
+                    _toneTile(ToneType.group, Icons.groups_outlined),
+                    _toneTile(ToneType.sent, Icons.send_outlined),
                     SwitchListTile(
                       secondary: const Icon(Icons.short_text),
                       title: const Text('Show message text'),
@@ -228,17 +195,8 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                 Card(
                   elevation: 0,
                   child: Column(children: [
-                    ListTile(
-                      leading: const Icon(Icons.ring_volume_outlined),
-                      title: const Text('Ringtone'),
-                      subtitle: Text(_tones.call),
-                      trailing: IconButton(
-                        tooltip: 'Play 4 seconds',
-                        icon: const Icon(Icons.play_circle_outline),
-                        onPressed: () => _play('call'),
-                      ),
-                      onTap: () => _chooseTone('call'),
-                    ),
+                    _toneTile(ToneType.call, Icons.ring_volume_outlined),
+                    _toneTile(ToneType.outgoing, Icons.phone_forwarded_outlined),
                     _statusTile(
                       icon: Icons.fullscreen,
                       title: 'Full-screen incoming calls',

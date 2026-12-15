@@ -115,6 +115,22 @@
         "members": {
           "$member": { ".validate": "newData.val() === true && root.child('members').child($member).exists()" }
         },
+        "photoHash": { ".validate": "newData.isString() && newData.val().length === 64" },
+        "$other": { ".validate": false }
+      }
+    },
+
+    "reports": {
+      ".read": "auth != null && root.child('members').child(auth.uid).child('admin').val() === true",
+      "$id": {
+        ".write": "auth != null && ((!data.exists() && newData.child('by').val() === auth.uid && root.child('members').child(auth.uid).exists()) || (!newData.exists() && root.child('members').child(auth.uid).child('admin').val() === true))",
+        ".validate": "newData.hasChildren(['by', 'chat', 'reason', 'at'])",
+        "by": { ".validate": "newData.isString()" },
+        "chat": { ".validate": "newData.isString() && newData.val().length <= 60" },
+        "target": { ".validate": "newData.isString() && newData.val().length <= 128" },
+        "reason": { ".validate": "newData.isString() && newData.val().length <= 500" },
+        "sample": { ".validate": "newData.isString() && newData.val().length <= 2000" },
+        "at": { ".validate": "newData.isNumber()" },
         "$other": { ".validate": false }
       }
     },

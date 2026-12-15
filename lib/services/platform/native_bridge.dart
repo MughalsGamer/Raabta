@@ -24,11 +24,31 @@ class LaunchAction {
   String toString() => 'LaunchAction($action, chat=$chatId, call=$callId)';
 }
 
-/// Tone choice as shown in Settings.
-class ToneInfo {
-  const ToneInfo({required this.message, required this.call});
-  final String message;
-  final String call;
+/// Tone types: message received, group message, message sent,
+/// incoming call, outgoing call (ringback).
+class ToneType {
+  static const message = 'message';
+  static const group = 'group';
+  static const sent = 'sent';
+  static const call = 'call';
+  static const outgoing = 'outgoing';
+  static const all = [message, group, sent, call, outgoing];
+
+  static String label(String t) => switch (t) {
+        message => 'Message received',
+        group => 'Group message',
+        sent => 'Message sent',
+        call => 'Incoming call ringtone',
+        outgoing => 'Outgoing call (ringback)',
+        _ => t,
+      };
+}
+
+/// A tone saved on the phone.
+class PhoneTone {
+  const PhoneTone(this.title, this.uri);
+  final String title;
+  final String uri;
 }
 
 /// Thin wrapper over the Android code written by tool/setup_android.dart
@@ -83,9 +103,20 @@ class NativeBridge {
     }
   }
 
+  /// Version of the Android code (null = tool/setup_android.dart not run).
+  static const expectedNativeVersion = 8;
+  static Future<int?> nativeVersion() => _invoke<int>('ping');
+
   // ---- notifications
-  static Future<void> showMessage({required int id, required String title, required String body, required String chatId}) =>
-      _invoke('showMessage', {'id': id, 'title': title, 'body': body, 'chatId': chatId});
+  static Future<void> showMessage({
+    required int id,
+    required String title,
+    required String body,
+    required String chatId,
+    bool group = false,
+    String? tone,
+  }) =>
+      _invoke('showMessage', {'id': id, 'title': title, 'body': body, 'chatId': chatId, 'group': group, 'tone': tone});
 
   static Future<void> cancel(int id) => _invoke('cancel', {'id': id});
 
@@ -97,23 +128,71 @@ class NativeBridge {
   // ---- sounds
   static Future<void> playRingtone() => _invoke('playRingtone');
   static Future<void> stopRingtone() => _invoke('stopRingtone');
-  static Future<void> playMessageTone() => _invoke('playMessageTone');
+  /// Plays a tone once: [type] message / group / sent, or a chat's own [uri].
+  static Future<void> playMessageTone({String type = ToneType.message, String? uri}) =>
+      _invoke('playMessageTone', {'type': type, 'uri': uri});
 
-  static Future<ToneInfo> getTones() async {
+  static Future<void> playOutgoing() => _invoke('playOutgoing');
+  static Future<void> stopOutgoing() => _invoke('stopOutgoing');
+
+  /// Current tone title for every [ToneType].
+  static Future<Map<String, String>> getTones() async {
     final m = await _invoke<Map>('getTones');
-    return ToneInfo(
-      message: (m?['message'] as String?) ?? 'Default',
-      call: (m?['call'] as String?) ?? 'Default',
-    );
+    return {for (final t in ToneType.all) t: (m?[t] as String?) ?? 'Default'};
   }
 
-  /// type: 'message' | 'call'. uri: a content:// uri, 'silent', or null for the phone default.
+  /// Stored choice per [ToneType]: null = default, 'silent', or a uri.
+  static Future<Map<String, String?>> getToneUris() async {
+    final m = await _invoke<Map>('getToneUris');
+    return {for (final t in ToneType.all) t: m?[t] as String?};
+  }
+
+  /// uri: a content:// uri, 'silent', or null for the default.
   static Future<String?> setTone(String type, String? uri) => _invoke<String>('setTone', {'type': type, 'uri': uri});
 
-  /// Copies an audio file into the phone's Ringtones/Notifications and selects it.
-  /// Needs Android 10+. Returns the new tone title, or null on failure.
-  static Future<String?> importTone(String type, String path) =>
-      _invoke<String>('importTone', {'type': type, 'path': path});
+  /// Tones saved on the phone. kind: notification | ringtone | alarm.
+  static Future<List<PhoneTone>> listTones(String kind) async {
+    final l = await _invoke<List>('listTones', {'kind': kind});
+    return [
+      for (final e in l ?? const [])
+        if (e is Map && e['uri'] is String) PhoneTone((e['title'] as String?) ?? 'Tone', e['uri'] as String),
+    ];
+  }
+
+  static Future<String> toneTitleFor(String? uri) async => await _invoke<String>('toneTitleFor', {'uri': uri}) ?? 'Custom';
+
+  static Future<void> previewTone(String? uri, {String type = ToneType.message}) =>
+      _invoke('previewTone', {'uri': uri, 'type': type});
+  static Future<void> stopPreview() => _invoke('stopPreview');
+
+  /// Copies an audio file into the phone's tones (Android 10+).
+  /// Returns the new tone, or null on failure.
+  static Future<PhoneTone?> importTone(String type, String path) async {
+    final m = await _invoke<Map>('importTone', {'type': type, 'path': path});
+    final uri = m?['uri'];
+    if (uri is! String) return null;
+    return PhoneTone((m?['title'] as String?) ?? 'Custom', uri);
+  }
+
+  // ---- reminders, files, sharing
+  static Future<bool> scheduleReminder({
+    required String id,
+    required int at,
+    required String title,
+    required String body,
+    required String chatId,
+  }) async =>
+      await _invoke<bool>('scheduleReminder', {'id': id, 'at': at, 'title': title, 'body': body, 'chatId': chatId}) ??
+      false;
+
+  static Future<void> cancelReminder(String id) => _invoke('cancelReminder', {'id': id});
+
+  /// Copies [path] to Downloads/Raabta. Returns the place, or null.
+  static Future<String?> saveToDownloads(String path, String name, {String mime = 'text/plain'}) =>
+      _invoke<String>('saveToDownloads', {'path': path, 'name': name, 'mime': mime});
+
+  static Future<bool> shareText(String text, {String? subject, String title = 'Share'}) async =>
+      await _invoke<bool>('shareText', {'text': text, 'subject': subject, 'title': title}) ?? false;
 
   /// Opens Android's own tone picker. Returns the picked uri ('silent' for
   /// Silent) or null if the user backed out.

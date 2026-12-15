@@ -129,4 +129,14 @@ class UserRepository {
       if (t == 'users') yield await all();
     }
   }
+
+  Future<void> setBlocked(String id, bool blocked) async {
+    await _db.update('users', {'blocked': blocked ? 1 : 0}, where: 'id = ?', whereArgs: [id]);
+    _adb.notify('users');
+  }
+
+  Future<bool> isBlocked(String id) async {
+    final rows = await _db.query('users', columns: ['blocked'], where: 'id = ?', whereArgs: [id], limit: 1);
+    return rows.isNotEmpty && (rows.first['blocked'] as int? ?? 0) == 1;
+  }
 }

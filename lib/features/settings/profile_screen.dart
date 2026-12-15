@@ -8,6 +8,7 @@ import '../../data/models/models.dart';
 import '../../services/firebase/auth_service.dart';
 import '../../state/providers.dart';
 import '../../widgets/common.dart';
+import '../media/crop_screen.dart';
 
 /// My profile: photo, name, about, number (like WhatsApp › Profile).
 class ProfileScreen extends ConsumerWidget {
@@ -44,14 +45,10 @@ class ProfileScreen extends ConsumerWidget {
         await s.avatars.removeMyPhoto();
         return;
       }
-      final x = await ImagePicker().pickImage(
-        source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery,
-        maxWidth: 480,
-        maxHeight: 480,
-        imageQuality: 72,
-      );
-      if (x == null) return;
-      await s.avatars.setMyPhoto(x.path);
+      final bytes = await pickAndCropPhoto(context,
+          source: choice == 'camera' ? ImageSource.camera : ImageSource.gallery, title: 'Profile photo');
+      if (bytes == null) return;
+      await s.avatars.setMyPhotoBytes(bytes);
       if (context.mounted) showSnack(context, 'Profile photo updated');
     } catch (e) {
       if (context.mounted) showSnack(context, 'Couldn\'t set photo: $e', error: true);
