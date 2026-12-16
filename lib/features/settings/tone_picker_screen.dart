@@ -19,7 +19,8 @@ class TonePickerScreen extends StatefulWidget {
     required this.type,
     required this.title,
     this.currentUri,
-    this.defaultLabel = 'Default',
+    this.defaultLabel = 'Raabta default',
+    this.showPhoneDefault = true,
   });
 
   /// [ToneType] — decides which list opens first and how previews play.
@@ -28,19 +29,23 @@ class TonePickerScreen extends StatefulWidget {
   final String? currentUri;
   final String defaultLabel;
 
+  /// Offer "Phone default" (the phone's own notification sound / ringtone).
+  final bool showPhoneDefault;
+
   @override
   State<TonePickerScreen> createState() => _TonePickerScreenState();
 }
 
 class _TonePickerScreenState extends State<TonePickerScreen> {
-  static const _kinds = ['notification', 'ringtone', 'alarm'];
+  static const _kinds = ['raabta', 'notification', 'ringtone', 'alarm'];
   final Map<String, List<PhoneTone>> _lists = {};
   bool _loading = true;
+  bool _nativeMissing = false;
   String? _selected; // null = default
   String _selectedTitle = 'Default';
   PhoneTone? _imported;
 
-  bool get _isRing => widget.type == ToneType.call || widget.type == ToneType.outgoing;
+  bool get _isRing => ToneType.isRing(widget.type);
 
   @override
   void initState() {
@@ -66,11 +71,12 @@ class _TonePickerScreenState extends State<TonePickerScreen> {
     } else if (widget.currentUri == 'silent') {
       _selectedTitle = 'Silent';
     }
+    if (widget.currentUri == 'phone') _selectedTitle = 'Phone default';
     if (!mounted) return;
-    setState(() => _loading = false);
-    if (version == null && mounted) {
-      showSnack(context, 'Android part is missing — run "dart run tool/setup_android.dart" and rebuild', error: true);
-    }
+    setState(() {
+      _loading = false;
+      _nativeMissing = version == null || version < NativeBridge.expectedNativeVersion;
+    });
   }
 
   void _pick(String? uri, String title) {
@@ -109,9 +115,9 @@ class _TonePickerScreenState extends State<TonePickerScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final order = _isRing ? ['ringtone', 'notification', 'alarm'] : ['notification', 'ringtone', 'alarm'];
+    final order = _isRing ? ['raabta', 'ringtone', 'notification', 'alarm'] : ['raabta', 'notification', 'ringtone', 'alarm'];
     return DefaultTabController(
-      length: 3,
+      length: 4,
       child: Scaffold(
         appBar: AppBar(
           title: Text(widget.title),
@@ -121,15 +127,22 @@ class _TonePickerScreenState extends State<TonePickerScreen> {
               child: const Text('Save'),
             ),
           ],
-          bottom: TabBar(tabs: [
+          bottom: TabBar(isScrollable: true, tabAlignment: TabAlignment.start, tabs: [
             for (final k in order)
-              Tab(text: switch (k) { 'ringtone' => 'Ringtones', 'alarm' => 'Alarms', _ => 'Notification' }),
+              Tab(
+                  text: switch (k) {
+                'raabta' => 'Raabta',
+                'ringtone' => 'Ringtones',
+                'alarm' => 'Alarms',
+                _ => 'Notification'
+              }),
           ]),
         ),
         body: _loading
             ? const Center(child: CircularProgressIndicator())
             : Column(children: [
-                _tile(null, widget.defaultLabel, icon: Icons.phone_android),
+                _tile(null, widget.defaultLabel, icon: Icons.favorite_outline),
+                if (widget.showPhoneDefault) _tile('phone', 'Phone default', icon: Icons.phone_android),
                 _tile('silent', 'Silent', icon: Icons.volume_off_outlined),
                 if (_imported != null) _tile(_imported!.uri, _imported!.title, subtitle: 'Your file'),
                 ListTile(
@@ -143,7 +156,19 @@ class _TonePickerScreenState extends State<TonePickerScreen> {
                   child: TabBarView(children: [
                     for (final k in order)
                       (_lists[k] ?? const []).isEmpty
-                          ? const Center(child: Text('No tones found'))
+                          ? Center(
+                              child: Padding(
+                                padding: const EdgeInsets.all(24),
+                                child: Text(
+                                  _nativeMissing
+                                      ? 'Tones can\'t load: the Android part of Raabta is missing in this build.\n\n'
+                                          'Run  dart run tool/setup_android.dart  on your PC, stop the app, then '
+                                          'flutter clean  and  flutter run.'
+                                      : 'No tones found',
+                                  textAlign: TextAlign.center,
+                                ),
+                              ),
+                            )
                           : ListView(children: [for (final t in _lists[k]!) _tile(t.uri, t.title)]),
                   ]),
                 ),

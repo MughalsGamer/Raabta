@@ -313,7 +313,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
         break;
       }
       if (!_scroll.hasClients) break;
-      final target = (fromBottom * 76.0).clamp(0.0, _scroll.position.maxScrollExtent);
+      final target = (fromBottom * 76.0).clamp(0.0, _scroll.position.maxScrollExtent).toDouble();
       await _scroll.animateTo(target, duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
       await Future<void>.delayed(const Duration(milliseconds: 60));
     }
@@ -338,7 +338,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
 
   Future<void> _gotoResult(int delta, List<Message> list) async {
     if (_results.isEmpty) return;
-    setState(() => _resultIndex = (_resultIndex + delta).clamp(0, _results.length - 1));
+    setState(() => _resultIndex = (_resultIndex + delta).clamp(0, _results.length - 1).toInt());
     await _jumpTo(_results[_resultIndex].id, list);
   }
 

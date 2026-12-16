@@ -27,6 +27,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
   Map<String, String> _tones = const {};
   Map<String, String?> _toneUris = const {};
   bool _nativeOk = true;
+  int? _nativeVersion;
   bool _notifAllowed = true;
   bool _batteryOk = true;
   bool _fullScreenOk = true;
@@ -73,6 +74,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
       _keepAlive = keep;
       _tones = tones;
       _toneUris = uris;
+      _nativeVersion = nativeVersion;
       _nativeOk = nativeVersion != null && nativeVersion >= NativeBridge.expectedNativeVersion;
       _notifAllowed = notif;
       _batteryOk = battery;
@@ -91,11 +93,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
         type: type,
         title: ToneType.label(type),
         currentUri: _toneUris[type],
-        defaultLabel: switch (type) {
-          ToneType.sent => 'Default (soft beep)',
-          ToneType.outgoing => 'Default (ringback)',
-          _ => 'Phone default',
-        },
+        defaultLabel: 'Raabta default',
       ),
     ));
     if (r == null) return;
@@ -144,12 +142,17 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                   Card(
                     elevation: 0,
                     color: RaabtaColors.warnBg,
-                    child: const Padding(
-                      padding: EdgeInsets.all(14),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
                       child: Text(
-                        'The Android part of Raabta is missing or old, so tones and background notifications '
-                        'won\'t work.\n\nOn your PC run:  dart run tool/setup_android.dart\nthen  flutter clean  and build again.',
-                        style: TextStyle(color: Color(0xFF8A3B22), height: 1.4),
+                        'The Android part of Raabta is ${_nativeVersion == null ? 'MISSING' : 'OLD (v$_nativeVersion, needs v${NativeBridge.expectedNativeVersion})'} '
+                        'in this build, so tones and background notifications won\'t work.\n\n'
+                        'On your PC, in the project folder:\n'
+                        '1. Copy the whole "tool" folder from the latest zip\n'
+                        '2. dart run tool/setup_android.dart  (must say "native v${NativeBridge.expectedNativeVersion}")\n'
+                        '3. Stop the app fully (hot reload is not enough)\n'
+                        '4. flutter clean  →  flutter pub get  →  flutter run',
+                        style: const TextStyle(color: Color(0xFF8A3B22), height: 1.4),
                       ),
                     ),
                   ),
@@ -168,6 +171,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                     ),
                     _toneTile(ToneType.message, Icons.music_note_outlined),
                     _toneTile(ToneType.group, Icons.groups_outlined),
+                    _toneTile(ToneType.inchat, Icons.chat_bubble_outline),
                     _toneTile(ToneType.sent, Icons.send_outlined),
                     SwitchListTile(
                       secondary: const Icon(Icons.short_text),
@@ -196,7 +200,9 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                   elevation: 0,
                   child: Column(children: [
                     _toneTile(ToneType.call, Icons.ring_volume_outlined),
+                    _toneTile(ToneType.video, Icons.videocam_outlined),
                     _toneTile(ToneType.outgoing, Icons.phone_forwarded_outlined),
+                    _toneTile(ToneType.reminder, Icons.event_outlined),
                     _statusTile(
                       icon: Icons.fullscreen,
                       title: 'Full-screen incoming calls',
@@ -246,8 +252,7 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                       okText: 'Android won\'t put Raabta to sleep',
                       badText: 'Android may stop Raabta in the background',
                       onFix: () async {
-                        await Permission.ignoreBatteryOptimizations.request();
-                        await _load();
+                        await NativeBridge.requestBatteryExemption();
                       },
                     ),
                   ]),
@@ -281,11 +286,23 @@ class _NotificationsScreenState extends ConsumerState<NotificationsScreen> with 
                           style: TextStyle(color: RaabtaColors.ink, height: 1.4),
                         ),
                         const SizedBox(height: 12),
-                        FilledButton.tonalIcon(
-                          onPressed: openAppSettings,
-                          icon: const Icon(Icons.open_in_new),
-                          label: const Text('Open app info'),
-                        ),
+                        Wrap(spacing: 8, runSpacing: 8, children: [
+                          FilledButton.tonalIcon(
+                            onPressed: () async {
+                              final ok = await NativeBridge.openAutostartSettings();
+                              if (!ok && context.mounted) {
+                                showSnack(context, 'Opened app info — look for "Auto launch" / "Autostart" and "Battery"');
+                              }
+                            },
+                            icon: const Icon(Icons.rocket_launch_outlined),
+                            label: const Text('Auto launch settings'),
+                          ),
+                          OutlinedButton.icon(
+                            onPressed: openAppSettings,
+                            icon: const Icon(Icons.open_in_new),
+                            label: const Text('App info'),
+                          ),
+                        ]),
                       ],
                     ),
                   ),

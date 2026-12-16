@@ -14,6 +14,7 @@ import '../call/calls_screen.dart';
 import '../chat/chat_screen.dart';
 import '../contacts/contacts_screen.dart';
 import '../settings/settings_screen.dart';
+import 'background_setup.dart';
 import 'chat_list_screen.dart';
 
 class HomeShell extends ConsumerStatefulWidget {
@@ -53,6 +54,10 @@ class _HomeShellState extends ConsumerState<HomeShell> {
       }
     }));
     unawaited(s.contacts.sync());
+    // First run: help the user allow background delivery.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(maybeShowBackgroundSetup(context, s));
+    });
 
     // Notification taps (and taps that happened before we were listening).
     _subs.add(NativeBridge.actions.listen(_onLaunchAction));

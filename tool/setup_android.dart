@@ -25,7 +25,7 @@ void main() {
   _patchGradle(appDir);
   _patchManifest(appDir);
   _patchMainActivity(appDir);
-  stdout.writeln('\nAndroid project patched. Next: flutterfire configure, then flutter run.');
+  stdout.writeln('\nAndroid project patched.');
 }
 
 void _patchGradle(Directory appDir) {
@@ -66,6 +66,9 @@ const _permissions = [
   'android.permission.RECEIVE_BOOT_COMPLETED',
   'android.permission.USE_FULL_SCREEN_INTENT',
   'android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS',
+  'android.permission.WAKE_LOCK',
+  'android.permission.ACCESS_WIFI_STATE',
+  'android.permission.USE_EXACT_ALARM',
 ];
 
 const _components = '''
@@ -75,6 +78,7 @@ const _components = '''
             android:foregroundServiceType="remoteMessaging|dataSync" />
         <receiver android:name=".CallActionReceiver" android:exported="false" />
         <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <receiver android:name=".WatchdogReceiver" android:exported="false" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
@@ -104,11 +108,21 @@ void _patchManifest(Directory appDir) {
   if (!s.contains('.KeepAliveService')) {
     final end = s.lastIndexOf('</application>');
     if (end > 0) s = s.replaceRange(end, end, '$_components    ');
-  } else if (!s.contains('.ReminderReceiver')) {
-    // Upgrading from v6/v7: add the new receiver only.
-    final end = s.lastIndexOf('</application>');
-    if (end > 0) {
-      s = s.replaceRange(end, end, '        <receiver android:name=".ReminderReceiver" android:exported="false" />\n    ');
+  } else {
+    // Upgrading from an older Raabta: add receivers that are missing.
+    for (final r in ['.ReminderReceiver', '.WatchdogReceiver']) {
+      if (s.contains(r)) continue;
+      final end = s.lastIndexOf('</application>');
+      if (end > 0) s = s.replaceRange(end, end, '        <receiver android:name="$r" android:exported="false" />\n    ');
+    }
+  }
+  // Exact alarms (watchdog + reminders): granted automatically on Android 13+
+  // via USE_EXACT_ALARM; SCHEDULE_EXACT_ALARM covers Android 12.
+  if (!s.contains('SCHEDULE_EXACT_ALARM')) {
+    final at = s.indexOf('<application');
+    if (at > 0) {
+      s = s.replaceRange(at, at,
+          '<uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" android:maxSdkVersion="32" />\n    ');
     }
   }
   if (!s.contains('android.hardware.camera')) {
@@ -116,38 +130,54 @@ void _patchManifest(Directory appDir) {
     s = s.replaceRange(m.end, m.end,
         '\n    <uses-feature android:name="android.hardware.camera" android:required="false"/>');
   }
-  if (!s.contains('android:label="RAABTA"')) {
-    s = s.replaceFirst(RegExp(r'android:label="[^"]*"'), 'android:label="RAABTA"');
+  // Only rename the Flutter default label; a name you chose yourself is kept.
+  if (s.contains('android:label="raabta"')) {
+    s = s.replaceFirst('android:label="raabta"', 'android:label="RAABTA"');
   }
   f.writeAsStringSync(s);
   stdout.writeln('✓ AndroidManifest.xml: ${missing.length} permissions added');
 }
 
 void _patchMainActivity(Directory appDir) {
-  final kotlinDir = Directory('${appDir.path}/src/main/kotlin');
-  if (!kotlinDir.existsSync()) {
-    stderr.writeln('! kotlin source dir not found');
-    return;
-  }
-  final file = kotlinDir
-      .listSync(recursive: true)
-      .whereType<File>()
-      .firstWhere((f) => f.path.endsWith('MainActivity.kt'), orElse: () => File(''));
-  if (file.path.isEmpty) {
-    stderr.writeln('! MainActivity.kt not found');
-    return;
-  }
-  final pkgLine = file.readAsLinesSync().firstWhere((l) => l.startsWith('package '), orElse: () => 'package com.example.raabta');
-  final pkg = pkgLine.substring('package '.length).trim();
   final templates = Directory('tool/android');
   for (final name in ['MainActivity.kt', 'RaabtaNative.kt']) {
-    final src = File('${templates.path}/$name');
-    if (!src.existsSync()) {
-      stderr.writeln('! tool/android/$name missing');
-      return;
+    if (!File('${templates.path}/$name').existsSync()) {
+      _fail('tool/android/$name is missing.\n'
+          'Copy the WHOLE "tool" folder from the zip (it has tool/android/ inside), then run this again.');
     }
-    final out = File('${file.parent.path}/$name');
-    out.writeAsStringSync(src.readAsStringSync().replaceAll('__PACKAGE__', pkg));
   }
-  stdout.writeln('✓ MainActivity.kt + RaabtaNative.kt written (package $pkg)');
+  // MainActivity can be under src/main/kotlin or src/main/java.
+  File? found;
+  for (final dir in ['kotlin', 'java']) {
+    final d = Directory('${appDir.path}/src/main/$dir');
+    if (!d.existsSync()) continue;
+    for (final f in d.listSync(recursive: true).whereType<File>()) {
+      final n = f.path.split(Platform.pathSeparator).last;
+      if (n == 'MainActivity.kt' || n == 'MainActivity.java') {
+        found = f;
+        break;
+      }
+    }
+    if (found != null) break;
+  }
+  if (found == null) _fail('MainActivity.kt not found under android/app/src/main/kotlin');
+  final pkgLine = found.readAsLinesSync().firstWhere((l) => l.trim().startsWith('package '),
+      orElse: () => 'package com.example.raabta');
+  final pkg = pkgLine.trim().substring('package '.length).replaceAll(';', '').trim();
+  if (found.path.endsWith('.java')) found.deleteSync(); // replaced by the Kotlin version
+  for (final name in ['MainActivity.kt', 'RaabtaNative.kt']) {
+    final out = File('${found.parent.path}${Platform.pathSeparator}$name');
+    out.writeAsStringSync(File('${templates.path}/$name').readAsStringSync().replaceAll('__PACKAGE__', pkg));
+  }
+  final native = File('${found.parent.path}${Platform.pathSeparator}RaabtaNative.kt').readAsStringSync();
+  final v = RegExp(r'NATIVE_VERSION = (\d+)').firstMatch(native)?.group(1) ?? '?';
+  stdout.writeln('✓ MainActivity.kt + RaabtaNative.kt written (package $pkg, native v$v)');
+  stdout.writeln('  ${found.parent.path}');
+  stdout.writeln('\nIMPORTANT: Android code changed. Hot reload / hot restart will NOT load it.\n'
+      'Stop the app completely, then:  flutter clean  →  flutter pub get  →  flutter run');
+}
+
+Never _fail(String msg) {
+  stderr.writeln('\n✗ $msg');
+  exit(1);
 }

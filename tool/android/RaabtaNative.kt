@@ -48,17 +48,16 @@ import java.io.File
  *  - Scheduled-call reminders (AlarmManager), Downloads export, share.
  */
 object RaabtaNative {
-    const val NATIVE_VERSION = 8
+    const val NATIVE_VERSION = 9
     const val ENGINE_ID = "raabta_engine"
     const val SERVICE_CHANNEL = "raabta_background"
-    const val REMINDER_CHANNEL = "raabta_reminders"
     const val SILENT_CHANNEL = "raabta_silent_messages"
     const val SERVICE_NOTIF_ID = 7001
     const val CALL_NOTIF_ID = 7002
     private const val PREFS = "raabta_native"
 
     /** Tone types the app knows. */
-    val TONE_TYPES = listOf("message", "group", "sent", "call", "outgoing")
+    val TONE_TYPES = listOf("message", "group", "inchat", "sent", "call", "video", "outgoing", "reminder")
 
     var channel: MethodChannel? = null
     var pendingLaunch: Map<String, Any?>? = null
@@ -173,7 +172,7 @@ object RaabtaNative {
                         result.success(null)
                     }
                     "playRingtone" -> {
-                        playRingtone(app)
+                        playRingtone(app, call.argument<Boolean>("video") ?: false)
                         result.success(null)
                     }
                     "stopRingtone" -> {
@@ -237,9 +236,20 @@ object RaabtaNative {
                     }
                     "stopKeepAlive" -> {
                         prefs(app).edit().putBoolean("keepalive", false).apply()
+                        cancelWatchdog(app)
                         app.stopService(Intent(app, KeepAliveService::class.java))
                         result.success(true)
                     }
+                    "openAutostartSettings" -> result.success(openAutostartSettings(app))
+                    "requestBatteryExemption" -> {
+                        requestBatteryExemption(app)
+                        result.success(null)
+                    }
+                    "canExactAlarms" -> {
+                        val am = app.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+                        result.success(Build.VERSION.SDK_INT < 31 || am.canScheduleExactAlarms())
+                    }
+                    "manufacturer" -> result.success(Build.MANUFACTURER ?: "")
                     "isUiVisible" -> result.success(uiVisible)
                     "takeLaunchAction" -> {
                         val p = pendingLaunch
@@ -334,28 +344,76 @@ object RaabtaNative {
         }
 
     private fun verKey(type: String) = type + "_ver"
-    private fun msgChannelId(c: Context) = "raabta_messages_" + prefs(c).getInt(verKey("message"), 1)
-    private fun groupChannelId(c: Context) = "raabta_groups_" + prefs(c).getInt(verKey("group"), 1)
-    private fun callChannelId(c: Context) = "raabta_calls_" + prefs(c).getInt(verKey("call"), 1)
 
-    /** Stored choice: null = phone default, "silent", or a content:// uri. */
-    private fun stored(c: Context, type: String): String? = prefs(c).getString(type + "_uri", null)
+    // "rb2_" channels: v9 switched the defaults to Raabta's own tones.
+    private fun chId(c: Context, type: String) = "rb2_" + type + "_" + prefs(c).getInt(verKey(type), 1)
+    private fun msgChannelId(c: Context) = chId(c, "message")
+    private fun groupChannelId(c: Context) = chId(c, "group")
+    private fun callChannelId(c: Context) = chId(c, "call")
+    private fun videoChannelId(c: Context) = chId(c, "video")
+    private fun reminderChannelId(c: Context) = chId(c, "reminder")
 
-    /** Uri to play for [type]. null = silent, or (sent/outgoing) the built-in beep. */
+    /** Raabta's built-in tones (res/raw). type -> file */
+    val BUILT_IN = linkedMapOf(
+        "message" to "raabta_message",
+        "group" to "raabta_group",
+        "inchat" to "raabta_inchat",
+        "sent" to "raabta_sent",
+        "call" to "raabta_call",
+        "video" to "raabta_video",
+        "outgoing" to "raabta_outgoing",
+        "reminder" to "raabta_reminder",
+        "chime" to "raabta_chime",
+    )
+    private val BUILT_IN_TITLES = mapOf(
+        "raabta_message" to "Raabta Message",
+        "raabta_group" to "Raabta Group",
+        "raabta_inchat" to "Raabta Bubble",
+        "raabta_sent" to "Raabta Pop",
+        "raabta_call" to "Raabta Ring",
+        "raabta_video" to "Raabta Video Ring",
+        "raabta_outgoing" to "Raabta Ringback",
+        "raabta_reminder" to "Raabta Reminder",
+        "raabta_chime" to "Raabta Chime",
+    )
+
+    private fun rawUri(c: Context, name: String): Uri? {
+        val id = c.resources.getIdentifier(name, "raw", c.packageName)
+        if (id == 0) return null
+        return Uri.parse("android.resource://" + c.packageName + "/" + id)
+    }
+
+    /** Stored choice: null = Raabta tone, "phone" = phone default, "silent", or a uri. */
+    fun stored(c: Context, type: String): String? = prefs(c).getString(type + "_uri", null)
+
+    private fun phoneDefault(type: String): Uri = RingtoneManager.getDefaultUri(
+        if (type == "call" || type == "video" || type == "outgoing") RingtoneManager.TYPE_RINGTONE
+        else RingtoneManager.TYPE_NOTIFICATION
+    )
+
+    /** Uri to play for [type]; null = silent. */
     fun toneUri(c: Context, type: String): Uri? {
         val saved = stored(c, type)
         if (saved == "silent") return null
+        if (saved == "phone") return phoneDefault(type)
         if (saved != null) return Uri.parse(saved)
-        return when (type) {
-            "call" -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-            "sent", "outgoing" -> null
-            else -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-        }
+        return rawUri(c, BUILT_IN[type] ?: "raabta_message") ?: phoneDefault(type)
     }
 
     fun titleOf(c: Context, uri: String?): String {
-        if (uri == null) return "Default"
+        if (uri == null) return "Raabta default"
         if (uri == "silent") return "Silent"
+        if (uri == "phone") return "Phone default"
+        if (uri.startsWith("android.resource://" + c.packageName + "/")) {
+            val id = uri.substringAfterLast('/').toIntOrNull()
+            if (id != null) {
+                try {
+                    val name = c.resources.getResourceEntryName(id)
+                    return BUILT_IN_TITLES[name] ?: name
+                } catch (e: Exception) {
+                }
+            }
+        }
         return try {
             RingtoneManager.getRingtone(c, Uri.parse(uri))?.getTitle(c) ?: "Custom"
         } catch (e: Exception) {
@@ -365,67 +423,56 @@ object RaabtaNative {
 
     fun toneTitle(c: Context, type: String): String {
         val saved = stored(c, type)
-        if (saved == null) {
-            return when (type) {
-                "sent" -> "Default (soft beep)"
-                "outgoing" -> "Default (ringback)"
-                else -> "Default"
-            }
-        }
+        if (saved == null) return BUILT_IN_TITLES[BUILT_IN[type]] ?: "Raabta default"
         return prefs(c).getString(type + "_title", null) ?: titleOf(c, saved)
     }
 
-    private fun audioAttrs(ringtone: Boolean): AudioAttributes = AudioAttributes.Builder()
-        .setUsage(if (ringtone) AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_NOTIFICATION)
+    private fun isRing(type: String) = type == "call" || type == "video"
+
+    private fun audioAttrs(type: String): AudioAttributes = AudioAttributes.Builder()
+        .setUsage(
+            when {
+                isRing(type) -> AudioAttributes.USAGE_NOTIFICATION_RINGTONE
+                type == "outgoing" -> AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING
+                else -> AudioAttributes.USAGE_NOTIFICATION
+            }
+        )
         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
         .build()
 
     fun ensureChannels(c: Context) {
         if (Build.VERSION.SDK_INT < 26) return
         val m = nm(c)
-        // Remove channels left behind by an older tone choice.
-        val current = setOf(msgChannelId(c), groupChannelId(c), callChannelId(c))
+        val current = setOf(msgChannelId(c), groupChannelId(c), callChannelId(c), videoChannelId(c), reminderChannelId(c))
+        // Remove channels left behind by older versions / older tone choices.
         for (old in m.notificationChannels) {
             val id = old.id
-            if ((id.startsWith("raabta_messages_") || id.startsWith("raabta_groups_") || id.startsWith("raabta_calls_")) &&
-                id !in current
-            ) {
-                m.deleteNotificationChannel(id)
+            val legacy = id.startsWith("raabta_messages_") || id.startsWith("raabta_groups_") ||
+                id.startsWith("raabta_calls_") || id == "raabta_reminders"
+            if (legacy || (id.startsWith("rb2_") && id !in current)) m.deleteNotificationChannel(id)
+        }
+        fun make(id: String, name: String, desc: String, type: String) {
+            if (m.getNotificationChannel(id) != null) return
+            val ch = NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH)
+            ch.description = desc
+            ch.enableVibration(true)
+            if (isRing(type)) {
+                ch.vibrationPattern = longArrayOf(0, 800, 800, 800, 800)
+                ch.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
             }
-        }
-        if (m.getNotificationChannel(msgChannelId(c)) == null) {
-            val ch = NotificationChannel(msgChannelId(c), "Messages", NotificationManager.IMPORTANCE_HIGH)
-            ch.description = "New messages from friends"
-            ch.enableVibration(true)
-            ch.setSound(toneUri(c, "message"), audioAttrs(false))
+            ch.setSound(toneUri(c, type), audioAttrs(type))
             m.createNotificationChannel(ch)
         }
-        if (m.getNotificationChannel(groupChannelId(c)) == null) {
-            val ch = NotificationChannel(groupChannelId(c), "Group messages", NotificationManager.IMPORTANCE_HIGH)
-            ch.description = "New messages in groups"
-            ch.enableVibration(true)
-            ch.setSound(toneUri(c, "group"), audioAttrs(false))
-            m.createNotificationChannel(ch)
-        }
-        if (m.getNotificationChannel(callChannelId(c)) == null) {
-            val ch = NotificationChannel(callChannelId(c), "Incoming calls", NotificationManager.IMPORTANCE_HIGH)
-            ch.description = "Ringing for voice and video calls"
-            ch.enableVibration(true)
-            ch.vibrationPattern = longArrayOf(0, 800, 800, 800, 800)
-            ch.lockscreenVisibility = Notification.VISIBILITY_PUBLIC
-            ch.setSound(toneUri(c, "call"), audioAttrs(true))
-            m.createNotificationChannel(ch)
-        }
+        make(msgChannelId(c), "Messages", "New messages from friends", "message")
+        make(groupChannelId(c), "Group messages", "New messages in groups", "group")
+        make(callChannelId(c), "Incoming voice calls", "Ringing for voice calls", "call")
+        make(videoChannelId(c), "Incoming video calls", "Ringing for video calls", "video")
+        make(reminderChannelId(c), "Scheduled calls", "Reminders for scheduled calls", "reminder")
         if (m.getNotificationChannel(SILENT_CHANNEL) == null) {
             val ch = NotificationChannel(SILENT_CHANNEL, "Silent messages", NotificationManager.IMPORTANCE_DEFAULT)
             ch.description = "Chats whose tone is set to Silent"
             ch.setSound(null, null)
             ch.enableVibration(false)
-            m.createNotificationChannel(ch)
-        }
-        if (m.getNotificationChannel(REMINDER_CHANNEL) == null) {
-            val ch = NotificationChannel(REMINDER_CHANNEL, "Scheduled calls", NotificationManager.IMPORTANCE_HIGH)
-            ch.description = "Reminders for scheduled calls"
             m.createNotificationChannel(ch)
         }
         if (m.getNotificationChannel(SERVICE_CHANNEL) == null) {
@@ -444,21 +491,18 @@ object RaabtaNative {
         if (Build.VERSION.SDK_INT >= 26 && nm(c).getNotificationChannel(id) == null) {
             val ch = NotificationChannel(id, "Chat tone: " + titleOf(c, uri), NotificationManager.IMPORTANCE_HIGH)
             ch.enableVibration(true)
-            ch.setSound(Uri.parse(uri), audioAttrs(false))
+            val sound = if (uri == "phone") phoneDefault("message") else Uri.parse(uri)
+            ch.setSound(sound, audioAttrs("message"))
             nm(c).createNotificationChannel(ch)
         }
         return id
     }
 
-    /** null = phone default. A new sound needs a new channel. */
+    /** uri: null = Raabta tone, "phone", "silent" or a uri. A new sound needs a new channel. */
     fun setTone(c: Context, type: String, uri: String?): String {
         val p = prefs(c)
-        if (Build.VERSION.SDK_INT >= 26) {
-            when (type) {
-                "message" -> nm(c).deleteNotificationChannel(msgChannelId(c))
-                "group" -> nm(c).deleteNotificationChannel(groupChannelId(c))
-                "call" -> nm(c).deleteNotificationChannel(callChannelId(c))
-            }
+        if (Build.VERSION.SDK_INT >= 26 && type in setOf("message", "group", "call", "video", "reminder")) {
+            nm(c).deleteNotificationChannel(chId(c, type))
         }
         val e = p.edit()
         if (uri == null) e.remove(type + "_uri") else e.putString(type + "_uri", uri)
@@ -469,8 +513,14 @@ object RaabtaNative {
         return toneTitle(c, type)
     }
 
-    /** Every tone saved on the phone. kind: notification | ringtone | alarm */
+    /** kind: raabta | notification | ringtone | alarm */
     fun listTones(c: Context, kind: String): List<Map<String, String>> {
+        if (kind == "raabta") {
+            return BUILT_IN.values.distinct().mapNotNull { name ->
+                val u = rawUri(c, name) ?: return@mapNotNull null
+                mapOf("title" to (BUILT_IN_TITLES[name] ?: name), "uri" to u.toString())
+            }
+        }
         val rm = RingtoneManager(c)
         rm.setType(
             when (kind) {
@@ -494,30 +544,29 @@ object RaabtaNative {
         if (Build.VERSION.SDK_INT < 29) return null
         val src = File(path)
         if (!src.exists()) return null
-        val isRing = type == "call" || type == "outgoing"
+        val ring = isRing(type) || type == "outgoing"
         val values = ContentValues()
         values.put(MediaStore.Audio.Media.DISPLAY_NAME, "raabta_" + src.name)
         values.put(MediaStore.Audio.Media.TITLE, src.nameWithoutExtension)
         values.put(MediaStore.Audio.Media.MIME_TYPE, if (src.name.endsWith(".mp3", true)) "audio/mpeg" else "audio/*")
-        values.put(MediaStore.Audio.Media.RELATIVE_PATH, if (isRing) "Ringtones/Raabta" else "Notifications/Raabta")
-        if (isRing) values.put(MediaStore.Audio.Media.IS_RINGTONE, 1) else values.put(MediaStore.Audio.Media.IS_NOTIFICATION, 1)
+        values.put(MediaStore.Audio.Media.RELATIVE_PATH, if (ring) "Ringtones/Raabta" else "Notifications/Raabta")
+        if (ring) values.put(MediaStore.Audio.Media.IS_RINGTONE, 1) else values.put(MediaStore.Audio.Media.IS_NOTIFICATION, 1)
         val uri = c.contentResolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
         c.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
         return mapOf("uri" to uri.toString(), "title" to src.nameWithoutExtension)
     }
 
+    /** uri null = the current/default tone of [type]. */
     fun previewTone(c: Context, uri: String?, type: String) {
         stopPreview()
-        val u: Uri = when {
-            uri == "silent" -> return
-            uri != null -> Uri.parse(uri)
-            else -> toneUri(c, type) ?: run {
-                beep(type == "outgoing")
-                return
-            }
+        val u: Uri = when (uri) {
+            "silent" -> return
+            "phone" -> phoneDefault(type)
+            null -> toneUri(c, type) ?: return
+            else -> Uri.parse(uri)
         }
         val r = RingtoneManager.getRingtone(c, u) ?: return
-        r.audioAttributes = audioAttrs(type == "call" || type == "outgoing")
+        r.audioAttributes = audioAttrs(if (type == "outgoing") "call" else type) // preview on the speaker
         r.play()
         preview = r
         main.postDelayed({ stopPreview() }, 6000)
@@ -529,18 +578,6 @@ object RaabtaNative {
         } catch (e: Exception) {
         }
         preview = null
-    }
-
-    private fun beep(ringback: Boolean) {
-        try {
-            val tg = ToneGenerator(
-                if (ringback) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_NOTIFICATION,
-                if (ringback) 80 else 60
-            )
-            tg.startTone(if (ringback) ToneGenerator.TONE_SUP_RINGTONE else ToneGenerator.TONE_PROP_ACK, if (ringback) 3000 else 150)
-            main.postDelayed({ tg.release() }, if (ringback) 3200L else 400L)
-        } catch (e: Exception) {
-        }
     }
 
     // ---------------------------------------------------------------- notifications
@@ -573,10 +610,11 @@ object RaabtaNative {
             .setCategory(Notification.CATEGORY_MESSAGE)
             .setColor(0xFF006838.toInt())
         if (Build.VERSION.SDK_INT < 26) {
-            val sound = when {
-                tone == "silent" -> null
-                tone != null -> Uri.parse(tone)
-                else -> toneUri(c, if (group) "group" else "message")
+            val sound = when (tone) {
+                "silent" -> null
+                "phone" -> phoneDefault("message")
+                null -> toneUri(c, if (group) "group" else "message")
+                else -> Uri.parse(tone)
             }
             @Suppress("DEPRECATION")
             b.setSound(sound).setPriority(Notification.PRIORITY_HIGH).setDefaults(Notification.DEFAULT_VIBRATE)
@@ -592,7 +630,7 @@ object RaabtaNative {
         declineIntent.action = "raabta.DECLINE"
         declineIntent.putExtra("call_id", callId)
         val decline = PendingIntent.getBroadcast(c, 102, declineIntent, PI_FLAGS)
-        val b = builder(c, callChannelId(c))
+        val b = builder(c, if (video) videoChannelId(c) else callChannelId(c))
             .setSmallIcon(R.drawable.ic_stat_raabta)
             .setContentTitle(name)
             .setContentText(if (video) "Incoming video call" else "Incoming voice call")
@@ -608,7 +646,7 @@ object RaabtaNative {
             b.setTimeoutAfter(45000)
         } else {
             @Suppress("DEPRECATION")
-            b.setSound(toneUri(c, "call")).setPriority(Notification.PRIORITY_MAX)
+            b.setSound(toneUri(c, if (video) "video" else "call")).setPriority(Notification.PRIORITY_MAX)
         }
         val n = b.build()
         n.flags = n.flags or Notification.FLAG_INSISTENT
@@ -620,11 +658,12 @@ object RaabtaNative {
         stopRingtone()
     }
 
-    fun playRingtone(c: Context) {
+    fun playRingtone(c: Context, video: Boolean) {
         stopRingtone()
-        val uri = toneUri(c, "call") ?: return
+        val type = if (video) "video" else "call"
+        val uri = toneUri(c, type) ?: return
         val r = RingtoneManager.getRingtone(c, uri) ?: return
-        r.audioAttributes = audioAttrs(true)
+        r.audioAttributes = audioAttrs(type)
         if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
         r.play()
         ringtone = r
@@ -641,14 +680,14 @@ object RaabtaNative {
     /** Message received / sent sound while the app is open. [uri] overrides (chat tone). */
     fun playOnce(c: Context, type: String, uri: String?) {
         if (uri == "silent") return
-        val u = if (uri != null) Uri.parse(uri) else toneUri(c, type)
-        if (u == null) {
-            if (type == "sent" && stored(c, "sent") == null) beep(false)
-            return
+        val u = when (uri) {
+            null -> toneUri(c, type) ?: return
+            "phone" -> phoneDefault(type)
+            else -> Uri.parse(uri)
         }
         try {
             val r = RingtoneManager.getRingtone(c, u) ?: return
-            r.audioAttributes = audioAttrs(false)
+            r.audioAttributes = audioAttrs(type)
             r.play()
         } catch (e: Exception) {
         }
@@ -658,8 +697,9 @@ object RaabtaNative {
     fun playOutgoing(c: Context) {
         stopOutgoing()
         val uri = toneUri(c, "outgoing")
-        if (uri == null) {
-            if (stored(c, "outgoing") == "silent") return
+        if (uri == null) return // silent
+        val r = RingtoneManager.getRingtone(c, uri)
+        if (r == null) {
             try {
                 val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 80)
                 tg.startTone(ToneGenerator.TONE_SUP_RINGTONE) // repeats until stopped
@@ -668,8 +708,7 @@ object RaabtaNative {
             }
             return
         }
-        val r = RingtoneManager.getRingtone(c, uri) ?: return
-        r.audioAttributes = audioAttrs(true)
+        r.audioAttributes = audioAttrs("outgoing")
         if (Build.VERSION.SDK_INT >= 28) r.isLooping = true
         r.play()
         outgoing = r
@@ -746,7 +785,7 @@ object RaabtaNative {
     fun showReminder(c: Context, id: String, title: String, body: String, chatId: String) {
         ensureChannels(c)
         val pi = PendingIntent.getActivity(c, id.hashCode(), launchIntent(c, "open_chat", "chat_id", chatId), PI_FLAGS)
-        val b = builder(c, REMINDER_CHANNEL)
+        val b = builder(c, reminderChannelId(c))
             .setSmallIcon(R.drawable.ic_stat_raabta)
             .setContentTitle(title)
             .setContentText(body)
@@ -786,6 +825,86 @@ object RaabtaNative {
         return dest.absolutePath
     }
 
+    private fun watchdogIntent(c: Context): PendingIntent {
+        val i = Intent(c, WatchdogReceiver::class.java)
+        i.action = "raabta.WATCHDOG"
+        return PendingIntent.getBroadcast(c, 7100, i, PI_FLAGS)
+    }
+
+    /** Next watchdog check in [delayMs] (default 15 min). */
+    fun armWatchdog(c: Context, delayMs: Long = 15 * 60 * 1000L) {
+        try {
+            val am = c.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val at = System.currentTimeMillis() + delayMs
+            val pi = watchdogIntent(c)
+            if (Build.VERSION.SDK_INT >= 31 && !am.canScheduleExactAlarms()) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            } else {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at, pi)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    fun cancelWatchdog(c: Context) {
+        try {
+            (c.getSystemService(Context.ALARM_SERVICE) as AlarmManager).cancel(watchdogIntent(c))
+        } catch (e: Exception) {
+        }
+    }
+
+    /** Opens the phone maker's "auto start / background" page, or app info. */
+    fun openAutostartSettings(c: Context): Boolean {
+        val candidates = listOf(
+            // OPPO / Realme / OnePlus (ColorOS)
+            "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+            "com.coloros.safecenter" to "com.coloros.safecenter.startupapp.StartupAppListActivity",
+            "com.oplus.safecenter" to "com.oplus.safecenter.permission.startup.StartupAppListActivity",
+            "com.oppo.safe" to "com.oppo.safe.permission.startup.StartupAppListActivity",
+            // Xiaomi / Redmi / POCO
+            "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+            // Vivo / iQOO
+            "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+            "com.iqoo.secure" to "com.iqoo.secure.ui.phoneoptimize.BgStartUpManager",
+            // Huawei / Honor
+            "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+            // Samsung
+            "com.samsung.android.lool" to "com.samsung.android.sm.battery.ui.BatteryActivity",
+        )
+        for ((pkg, cls) in candidates) {
+            try {
+                val i = Intent()
+                i.component = android.content.ComponentName(pkg, cls)
+                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                c.startActivity(i)
+                return true
+            } catch (e: Exception) {
+            }
+        }
+        return try {
+            val i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + c.packageName))
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            c.startActivity(i)
+            false
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /** Shows Android's "Let Raabta always run in background?" dialog. */
+    fun requestBatteryExemption(c: Context) {
+        try {
+            @Suppress("BatteryLife")
+            val i = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + c.packageName))
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            c.startActivity(i)
+        } catch (e: Exception) {
+            val i = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            c.startActivity(i)
+        }
+    }
+
     fun startKeepAlive(c: Context) {
         val i = Intent(c, KeepAliveService::class.java)
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i) else c.startService(i)
@@ -794,8 +913,20 @@ object RaabtaNative {
     fun keepAliveWanted(c: Context) = prefs(c).getBoolean("keepalive", false)
 }
 
-/** Keeps the process (and the cached Flutter engine) alive after the app is closed. */
+/**
+ * Keeps the process (and the cached Flutter engine) alive after the app is
+ * closed or swiped away, so Firebase listeners and P2P links stay connected.
+ *
+ *  - foreground service (Android only kills it under real memory pressure)
+ *  - Wi-Fi lock: many phones switch Wi-Fi off while the screen is off
+ *  - restarts itself if the task is swiped away
+ *  - a watchdog alarm every 15 minutes starts it again if the system or a
+ *    battery manager stopped it (a forced stop from Settings disables this
+ *    until the app is opened again — Android rule, nobody can bypass it)
+ */
 class KeepAliveService : Service() {
+    private var wifiLock: android.net.wifi.WifiManager.WifiLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -820,16 +951,53 @@ class KeepAliveService : Service() {
             startForeground(RaabtaNative.SERVICE_NOTIF_ID, n)
         }
         RaabtaNative.serviceRunning = true
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+            @Suppress("DEPRECATION")
+            val lock = wm.createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "raabta:wifi")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            wifiLock = lock
+        } catch (e: Exception) {
+        }
+        RaabtaNative.armWatchdog(this)
         // Starts Dart (Firebase + P2P) if the OS restarted us without the UI.
         RaabtaNative.engine(this)
     }
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // App swiped away from Recents: some phones kill the process with it.
+        // Ask to be started again in a moment (does nothing if we survive).
+        RaabtaNative.armWatchdog(this, 2000)
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         RaabtaNative.serviceRunning = false
+        try {
+            wifiLock?.release()
+        } catch (e: Exception) {
+        }
+        wifiLock = null
+        if (RaabtaNative.keepAliveWanted(this)) RaabtaNative.armWatchdog(this, 5000)
         super.onDestroy()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+}
+
+/** Watchdog alarm: (re)starts the background connection if it was stopped. */
+class WatchdogReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (!RaabtaNative.keepAliveWanted(context)) return
+        if (!RaabtaNative.serviceRunning) {
+            try {
+                RaabtaNative.startKeepAlive(context) // allowed: started from an exact alarm
+            } catch (e: Exception) {
+            }
+        }
+        RaabtaNative.armWatchdog(context)
+    }
 }
 
 /** "Decline" button on the incoming-call notification. */
@@ -872,6 +1040,7 @@ class BootReceiver : BroadcastReceiver() {
                 RaabtaNative.startKeepAlive(context)
             } catch (e: Exception) {
             }
+            RaabtaNative.armWatchdog(context)
         }
     }
 }

@@ -148,7 +148,7 @@ class AvatarService {
     final data = base64Encode(bytes);
     final n = (data.length / partChars).ceil();
     for (var i = 0; i < n; i++) {
-      final part = data.substring(i * partChars, ((i + 1) * partChars).clamp(0, data.length));
+      final part = data.substring(i * partChars, ((i + 1) * partChars).clamp(0, data.length).toInt());
       final ok = engine.sendRaw(peer, T.avatarPart, {
         'hash': hash,
         if (groupId != null) 'g': groupId,

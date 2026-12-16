@@ -67,7 +67,7 @@ class NotificationService {
     // Switch an incoming call between "ringing screen" and "notification".
     if (calls.phase == CallPhase.incoming) {
       if (fg) {
-        unawaited(NativeBridge.cancelCall().then((_) => NativeBridge.playRingtone()));
+        unawaited(NativeBridge.cancelCall().then((_) => NativeBridge.playRingtone(video: calls.video)));
         _callShown = false;
       } else {
         unawaited(_showCallNotification());
@@ -90,10 +90,12 @@ class NotificationService {
       if (chat == null || chat.isMuted) return;
       final isGroup = chat.isGroup;
       if (_foreground) {
-        if (openChatId() == m.chatId) return;
-        if (await settings.getBool(keyInAppSound, fallback: true)) {
-          await NativeBridge.playMessageTone(type: isGroup ? ToneType.group : ToneType.message, uri: chat.toneUri);
+        if (!await settings.getBool(keyInAppSound, fallback: true)) return;
+        if (openChatId() == m.chatId) {
+          await NativeBridge.playMessageTone(type: ToneType.inchat);
+          return;
         }
+        await NativeBridge.playMessageTone(type: isGroup ? ToneType.group : ToneType.message, uri: chat.toneUri);
         return;
       }
       final sender = (await users.get(m.senderId))?.displayName ?? 'Friend';
@@ -143,7 +145,7 @@ class NotificationService {
     }
     if (phase == CallPhase.incoming) {
       if (_foreground) {
-        unawaited(NativeBridge.playRingtone());
+        unawaited(NativeBridge.playRingtone(video: calls.video));
       } else {
         unawaited(_showCallNotification());
       }

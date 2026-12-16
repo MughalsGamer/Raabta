@@ -27,21 +27,29 @@ class LaunchAction {
 /// Tone types: message received, group message, message sent,
 /// incoming call, outgoing call (ringback).
 class ToneType {
-  static const message = 'message';
+  static const message = 'message'; // notification, app closed / other chat
   static const group = 'group';
+  static const inchat = 'inchat'; // message arrives in the chat that is open
   static const sent = 'sent';
   static const call = 'call';
+  static const video = 'video';
   static const outgoing = 'outgoing';
-  static const all = [message, group, sent, call, outgoing];
+  static const reminder = 'reminder';
+  static const all = [message, group, inchat, sent, call, video, outgoing, reminder];
 
   static String label(String t) => switch (t) {
-        message => 'Message received',
+        message => 'Message notification',
         group => 'Group message',
+        inchat => 'Message received in open chat',
         sent => 'Message sent',
-        call => 'Incoming call ringtone',
+        call => 'Incoming voice call',
+        video => 'Incoming video call',
         outgoing => 'Outgoing call (ringback)',
+        reminder => 'Scheduled call reminder',
         _ => t,
       };
+
+  static bool isRing(String t) => t == call || t == video || t == outgoing;
 }
 
 /// A tone saved on the phone.
@@ -104,7 +112,7 @@ class NativeBridge {
   }
 
   /// Version of the Android code (null = tool/setup_android.dart not run).
-  static const expectedNativeVersion = 8;
+  static const expectedNativeVersion = 9;
   static Future<int?> nativeVersion() => _invoke<int>('ping');
 
   // ---- notifications
@@ -126,7 +134,7 @@ class NativeBridge {
   static Future<void> cancelCall() => _invoke('cancelCall');
 
   // ---- sounds
-  static Future<void> playRingtone() => _invoke('playRingtone');
+  static Future<void> playRingtone({bool video = false}) => _invoke('playRingtone', {'video': video});
   static Future<void> stopRingtone() => _invoke('stopRingtone');
   /// Plays a tone once: [type] message / group / sent, or a chat's own [uri].
   static Future<void> playMessageTone({String type = ToneType.message, String? uri}) =>
@@ -211,6 +219,15 @@ class NativeBridge {
   // ---- background connection
   static Future<bool> startKeepAlive() async => await _invoke<bool>('startKeepAlive') ?? false;
   static Future<void> stopKeepAlive() => _invoke('stopKeepAlive');
+
+  /// Opens the phone maker's auto-start page (OPPO, Xiaomi, Vivo…).
+  /// Returns false if only the normal app-info page could be opened.
+  static Future<bool> openAutostartSettings() async => await _invoke<bool>('openAutostartSettings') ?? false;
+
+  /// Android's own "allow to always run in background?" dialog.
+  static Future<void> requestBatteryExemption() => _invoke('requestBatteryExemption');
+  static Future<bool> canExactAlarms() async => await _invoke<bool>('canExactAlarms') ?? true;
+  static Future<String> manufacturer() async => await _invoke<String>('manufacturer') ?? '';
 
   static Future<bool> isBatteryExempt() async => await _invoke<bool>('isBatteryExempt') ?? true;
   static Future<bool> canFullScreen() async => await _invoke<bool>('canFullScreen') ?? true;

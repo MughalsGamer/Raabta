@@ -186,3 +186,15 @@ After updating: `dart run tool/setup_android.dart` again (writes MainActivity.kt
 After updating: add `image: ^4.2.0` to pubspec (included), run `dart run tool/setup_android.dart` again, `flutter clean`, `flutter pub get`, and publish the updated `firebase/database.rules.json` (adds `groups/$gid/photoHash` and `/reports`).
 
 Limits: group calls are not available (call links/scheduled calls in groups call the host 1:1). Blocking is enforced on your phone; a blocked person can still see your online status. Scheduled-call reminders may be a few minutes late on phones that don't allow exact alarms.
+
+## v9 — own tones, stronger background connection
+
+* Raabta ships its own 9 tones (`android/app/src/main/res/raw/raabta_*.mp3`) and uses them by default:
+  message notification, group message, message in the open chat, message sent, incoming voice call,
+  incoming video call, outgoing ringback, scheduled-call reminder (+ one extra "Chime").
+  Every one can be changed in Settings › Notifications & sounds (Raabta tones, phone tones, your own file, phone default, silent).
+* Background: Wi-Fi lock while the connection runs, restart after the app is swiped away, a watchdog alarm every
+  15 minutes that restarts the connection if the phone stopped it, exact alarms (USE_EXACT_ALARM), and a one-time
+  "3 steps" sheet (notifications, battery "Don't optimize", maker's Auto-launch page — OPPO/Realme/Xiaomi/Vivo/Huawei/Samsung).
+* Honest limit: after **Force stop** Android blocks every alarm/receiver of the app until it is opened again; and if the phone
+  is not allowed to keep Raabta running (battery saver / auto-launch off), nothing can arrive until the app opens.

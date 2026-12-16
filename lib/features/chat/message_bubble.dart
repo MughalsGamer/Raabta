@@ -216,7 +216,7 @@ class _SwipeToReplyState extends State<_SwipeToReply> {
   Widget build(BuildContext context) {
     return GestureDetector(
       onHorizontalDragUpdate: (d) {
-        setState(() => _dx = (_dx + d.delta.dx).clamp(0.0, 90.0));
+        setState(() => _dx = (_dx + d.delta.dx).clamp(0.0, 90.0).toDouble());
         if (!_fired && _dx >= _trigger) {
           _fired = true;
           HapticFeedback.lightImpact();
@@ -235,7 +235,7 @@ class _SwipeToReplyState extends State<_SwipeToReply> {
       }),
       child: Stack(alignment: Alignment.centerLeft, children: [
         Opacity(
-          opacity: (_dx / _trigger).clamp(0.0, 1.0),
+          opacity: (_dx / _trigger).clamp(0.0, 1.0).toDouble(),
           child: Padding(
             padding: const EdgeInsets.only(left: 8),
             child: CircleAvatar(

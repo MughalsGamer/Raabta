@@ -17,7 +17,10 @@ void main() {
   test('native calls are safe without the Android code', () async {
     await NativeBridge.playMessageTone();
     expect(await NativeBridge.startKeepAlive(), isFalse);
-    expect((await NativeBridge.getTones()).call, 'Default');
+    final tones = await NativeBridge.getTones();
+    expect(tones.keys, containsAll(ToneType.all));
+    expect(tones[ToneType.call], 'Default');
+    expect(await NativeBridge.nativeVersion(), isNull);
     expect(await NativeBridge.takeLaunchAction(), isNull);
   });
 

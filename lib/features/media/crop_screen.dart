@@ -73,7 +73,7 @@ class _CropScreenState extends State<CropScreen> {
   Offset _clamp(Offset o) {
     final w = _rotated.width * _scale;
     final h = _rotated.height * _scale;
-    return Offset(o.dx.clamp(_viewport - w, 0.0), o.dy.clamp(_viewport - h, 0.0));
+    return Offset(o.dx.clamp(_viewport - w, 0.0).toDouble(), o.dy.clamp(_viewport - h, 0.0).toDouble());
   }
 
   void _center() {
@@ -142,7 +142,7 @@ class _CropScreenState extends State<CropScreen> {
                     },
                     onScaleUpdate: (d) {
                       setState(() {
-                        final newK = (_startK * d.scale).clamp(1.0, 6.0);
+                        final newK = (_startK * d.scale).clamp(1.0, 6.0).toDouble();
                         // Keep the point under the fingers in place while zooming.
                         final ratio = newK / _startK;
                         final o = d.localFocalPoint - (_startFocal - _startOffset) * ratio;
